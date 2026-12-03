@@ -110,7 +110,7 @@ export async function mapNamesToIds(req, res, next) {
     if (typeof req.body.username === 'string' && req.body.username.trim()) {
       const cleanUser = req.body.username.trim();
       const escaped = cleanUser.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const user = await User.findOne({ username: { $regex: new RegExp(`^${escaped}$`, 'i') } }).select('_id');
+      const user = await User.findOne({ username: { $regex: new RegExp(`^\\s*${escaped}\\s*$`, 'i') } }).select('_id');
       if (!user) {
         return res.status(400).json({
           errors: [{ type: 'field', path: 'username', msg: 'User not found by username' }]
