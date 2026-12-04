@@ -207,3 +207,192 @@ export const getAnnouncementTemplate = (header, content) => {
 </html>
 `;
 };
+
+const escapeHtml = (value = "") =>
+  String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
+export const getContactAutoReplyTemplate = ({
+  name = "",
+  email = "",
+  phone = "",
+  business = "",
+  message = "",
+  submissionDate = ""
+} = {}) => {
+  const cleanName = String(name || "").trim() || "Valued Guest";
+  const cleanEmail = String(email || "").trim();
+  const cleanPhone = String(phone || "").trim() || "Not provided";
+  const cleanBusiness = String(business || "").trim() || "Not provided";
+  const cleanMessage = String(message || "").trim();
+  const cleanDate =
+    String(submissionDate || "").trim() ||
+    new Date().toLocaleString("en-IN", {
+      timeZone: "Asia/Kolkata",
+      dateStyle: "full",
+      timeStyle: "medium"
+    });
+
+  const safeName = escapeHtml(cleanName);
+  const safeEmail = escapeHtml(cleanEmail);
+  const safePhone = escapeHtml(cleanPhone);
+  const safeBusiness = escapeHtml(cleanBusiness);
+  const safeDate = escapeHtml(cleanDate);
+  const safeMessageHtml = escapeHtml(cleanMessage).replace(/\r?\n/g, "<br/>");
+
+  const subject = "Thank You for Contacting Sengunthar In Business (SIB)";
+
+  const text = [
+    `Dear ${cleanName},`,
+    "",
+    "Thank you for reaching out to Sengunthar In Business (SIB).",
+    "We have received your inquiry and a member of our leadership team will review your message and get back to you shortly.",
+    "",
+    "YOUR INQUIRY SUMMARY",
+    "----------------------------------------",
+    `Submitted On:  ${cleanDate}`,
+    `Full Name:     ${cleanName}`,
+    `Email Address: ${cleanEmail || "Not provided"}`,
+    `Phone Number:  ${cleanPhone}`,
+    `Business Name: ${cleanBusiness}`,
+    "",
+    "Message:",
+    cleanMessage,
+    "----------------------------------------",
+    "",
+    "Need immediate assistance?",
+    "Call Us:        +91 98427 61144 (tel:+919842761144)",
+    "WhatsApp Us:    https://wa.me/919842761144",
+    "Explore Portal: https://www.senguntharinbusiness.in",
+    "",
+    "Warm regards,",
+    "Sengunthar In Business (SIB) Team",
+    "Erode, Tamil Nadu",
+    "Email: senguntharinbusinesserode@gmail.com"
+  ].join("\n");
+
+  const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>${subject}</title>
+</head>
+<body style="margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f9f7f3; color: #1f2937;">
+  <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="background-color: #f9f7f3; padding: 36px 16px;">
+    <tr>
+      <td align="center">
+        <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="max-width: 600px; background-color: #ffffff; border-radius: 12px; overflow: hidden; border: 1px solid #e5e7eb; box-shadow: 0 4px 12px rgba(10, 35, 66, 0.08);">
+          <!-- Header -->
+          <tr>
+            <td style="background-color: #0a2342; padding: 30px 32px 26px; text-align: center; border-bottom: 4px solid #d4b896;">
+              <img src="https://www.senguntharinbusiness.in/assets/logo.webp" alt="Sengunthar In Business Logo" style="height: 58px; width: auto; max-width: 100%; display: block; margin: 0 auto 14px auto;">
+              <div style="font-size: 12px; font-weight: 700; color: #d4b896; text-transform: uppercase; letter-spacing: 2px; margin-bottom: 6px;">
+                Sengunthar In Business
+              </div>
+              <h1 style="margin: 0; font-size: 22px; font-weight: 700; color: #ffffff; line-height: 1.3;">
+                Thank You for Reaching Out
+              </h1>
+            </td>
+          </tr>
+
+          <!-- Content -->
+          <tr>
+            <td style="padding: 32px 32px 28px;">
+              <p style="margin: 0 0 14px; font-size: 16px; font-weight: 700; color: #0a2342;">
+                Dear ${safeName},
+              </p>
+              <p style="margin: 0 0 24px; font-size: 15px; line-height: 1.65; color: #374151;">
+                Thank you for contacting <strong>Sengunthar In Business (SIB)</strong>. We have received your inquiry and our leadership team will review your details and connect with you shortly.
+              </p>
+
+              <!-- Inquiry Summary -->
+              <div style="background-color: #f9f7f3; border: 1px solid #e5e7eb; border-left: 4px solid #d4b896; border-radius: 8px; padding: 20px; margin-bottom: 26px;">
+                <div style="font-size: 12px; font-weight: 700; color: #0a2342; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 14px;">
+                  Your Inquiry Summary
+                </div>
+                <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="border-collapse: collapse;">
+                  <tr>
+                    <td style="padding: 7px 0; border-bottom: 1px solid #e5e7eb; color: #6b7280; font-size: 13px; font-weight: 600; width: 130px; vertical-align: top;">Submitted On:</td>
+                    <td style="padding: 7px 0; border-bottom: 1px solid #e5e7eb; color: #111827; font-size: 13px; font-weight: 600;">${safeDate}</td>
+                  </tr>
+                  <tr>
+                    <td style="padding: 7px 0; border-bottom: 1px solid #e5e7eb; color: #6b7280; font-size: 13px; font-weight: 600; vertical-align: top;">Full Name:</td>
+                    <td style="padding: 7px 0; border-bottom: 1px solid #e5e7eb; color: #111827; font-size: 13px; font-weight: 600;">${safeName}</td>
+                  </tr>
+                  <tr>
+                    <td style="padding: 7px 0; border-bottom: 1px solid #e5e7eb; color: #6b7280; font-size: 13px; font-weight: 600; vertical-align: top;">Email Address:</td>
+                    <td style="padding: 7px 0; border-bottom: 1px solid #e5e7eb; color: #111827; font-size: 13px;">${safeEmail || "Not provided"}</td>
+                  </tr>
+                  <tr>
+                    <td style="padding: 7px 0; border-bottom: 1px solid #e5e7eb; color: #6b7280; font-size: 13px; font-weight: 600; vertical-align: top;">Phone Number:</td>
+                    <td style="padding: 7px 0; border-bottom: 1px solid #e5e7eb; color: #111827; font-size: 13px;">${safePhone}</td>
+                  </tr>
+                  <tr>
+                    <td style="padding: 7px 0; border-bottom: 1px solid #e5e7eb; color: #6b7280; font-size: 13px; font-weight: 600; vertical-align: top;">Business Name:</td>
+                    <td style="padding: 7px 0; border-bottom: 1px solid #e5e7eb; color: #111827; font-size: 13px;">${safeBusiness}</td>
+                  </tr>
+                  <tr>
+                    <td colspan="2" style="padding: 12px 0 4px; color: #6b7280; font-size: 13px; font-weight: 600;">Message:</td>
+                  </tr>
+                  <tr>
+                    <td colspan="2" style="background-color: #ffffff; border: 1px solid #e5e7eb; border-radius: 6px; padding: 12px 14px; color: #374151; font-size: 13px; line-height: 1.6;">
+                      ${safeMessageHtml}
+                    </td>
+                  </tr>
+                </table>
+              </div>
+
+              <!-- CTAs -->
+              <div style="text-align: center; padding-top: 4px;">
+                <p style="margin: 0 0 16px; font-size: 14px; font-weight: 600; color: #0a2342;">
+                  Connect With Us Directly
+                </p>
+                <table width="100%" cellpadding="0" cellspacing="0" role="presentation">
+                  <tr>
+                    <td align="center">
+                      <a href="https://wa.me/919842761144" style="display: inline-block; background-color: #d4b896; color: #0a2342; font-size: 13px; font-weight: 700; text-decoration: none; padding: 11px 20px; border-radius: 8px; margin: 4px 5px;">
+                        WhatsApp Us
+                      </a>
+                      <a href="tel:+919842761144" style="display: inline-block; background-color: #0a2342; color: #ffffff; font-size: 13px; font-weight: 700; text-decoration: none; padding: 11px 20px; border-radius: 8px; margin: 4px 5px;">
+                        Call +91 98427 61144
+                      </a>
+                      <a href="https://www.senguntharinbusiness.in" style="display: inline-block; background-color: #ffffff; color: #0a2342; border: 1.5px solid #0a2342; font-size: 13px; font-weight: 700; text-decoration: none; padding: 10px 20px; border-radius: 8px; margin: 4px 5px;">
+                        Explore Portal
+                      </a>
+                    </td>
+                  </tr>
+                </table>
+              </div>
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td style="background-color: #0a2342; padding: 20px 32px; text-align: center;">
+              <p style="margin: 0 0 6px; font-size: 13px; color: #d4b896; font-weight: 600;">
+                Sengunthar In Business &bull; Erode, Tamil Nadu
+              </p>
+              <p style="margin: 0 0 6px; font-size: 12px; color: #e5e7eb;">
+                <a href="mailto:senguntharinbusinesserode@gmail.com" style="color: #ffffff; text-decoration: none;">senguntharinbusinesserode@gmail.com</a>
+                &nbsp;|&nbsp;
+                <a href="https://www.senguntharinbusiness.in" style="color: #d4b896; text-decoration: none;">www.senguntharinbusiness.in</a>
+              </p>
+              <p style="margin: 0; font-size: 11px; color: #9ca3af;">
+                &copy; ${new Date().getFullYear()} Sengunthar In Business. All rights reserved.
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  return { subject, text, html };
+};

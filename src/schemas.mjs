@@ -1049,6 +1049,11 @@ const gallerySchema = new Schema({
         type: Date,
         required: true
     },
+    description: {
+        type: String,
+        trim: true,
+        default: ''
+    },
     coverImg: {
         type: String,
         trim: true
@@ -1085,7 +1090,8 @@ const inquirySchema = new mongoose.Schema({
     phone: { type: String, default: '' },
     business: { type: String, default: '' },
     message: { type: String, required: true },
-    status: { type: String, default: 'new', enum: ['new', 'read', 'replied'] }
+    status: { type: String, default: 'new', enum: ['new', 'read', 'replied', 'called', 'converted', 'archived'] },
+    autoReplySent: { type: Boolean, default: false }
 }, { timestamps: true });
 
 export const Inquiry = mongoose.model('Inquiry', inquirySchema);

@@ -2,7 +2,9 @@ import router from "./CoordinatorRoute.mjs";
 import RegionRouter from "./regions/regionRoute.mjs";
 import VerticalRouter from './verticals/verticalRoute.mjs'
 import express from 'express'
-import { Chapter, Membership, OneToOneMeeting, Referral, TYFTB, Vertical, Region, User, MemberProfile } from "../../schemas.mjs";
+import { Chapter, Membership, OneToOneMeeting, Referral, TYFTB, Vertical, Region, User, MemberProfile, Inquiry } from "../../schemas.mjs";
+import mongoose from 'mongoose';
+import { requireAdmin } from "../../middlewares.mjs";
 import admin from "../Auth/firebase.mjs";
 
 const AdminRouter = express.Router();
@@ -555,4 +557,114 @@ AdminRouter.get('/members-search', async (req, res) => {
     res.status(500).json({ error: error.message });
   }
 });
+const VALID_INQUIRY_STATUSES = ['new', 'read', 'replied', 'called', 'converted', 'archived'];
+
+AdminRouter.get('/inquiries', requireAdmin, async (req, res) => {
+  try {
+    const { status, search } = req.query;
+    const filter = {};
+
+    if (status && status !== 'all') {
+      if (!VALID_INQUIRY_STATUSES.includes(status)) {
+        return res.status(400).json({ error: 'Invalid status filter' });
+      }
+      filter.status = status;
+    }
+
+    if (search && String(search).trim()) {
+      const escaped = String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const regex = new RegExp(escaped, 'i');
+      filter.$or = [
+        { name: regex },
+        { email: regex },
+        { phone: regex },
+        { business: regex },
+        { message: regex }
+      ];
+    }
+
+    const [inquiries, statusAgg] = await Promise.all([
+      Inquiry.find(filter).sort({ createdAt: -1 }).lean(),
+      Inquiry.aggregate([
+        { $group: { _id: '$status', count: { $sum: 1 } } }
+      ])
+    ]);
+
+    const counts = {
+      total: 0,
+      new: 0,
+      read: 0,
+      replied: 0,
+      called: 0,
+      converted: 0,
+      archived: 0
+    };
+
+    for (const row of statusAgg) {
+      const count = row.count || 0;
+      counts.total += count;
+      if (Object.prototype.hasOwnProperty.call(counts, row._id)) {
+        counts[row._id] = count;
+      }
+    }
+
+    res.status(200).json({ inquiries, counts });
+  } catch (error) {
+    console.error("Error in GET /admin/inquiries:", error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+AdminRouter.put('/inquiries/:id/status', requireAdmin, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { status } = req.body || {};
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ error: 'Invalid inquiry ID' });
+    }
+
+    if (!status || !VALID_INQUIRY_STATUSES.includes(status)) {
+      return res.status(400).json({
+        error: `Invalid status. Must be one of: ${VALID_INQUIRY_STATUSES.join(', ')}`
+      });
+    }
+
+    const inquiry = await Inquiry.findByIdAndUpdate(
+      id,
+      { $set: { status } },
+      { new: true, runValidators: true }
+    ).lean();
+
+    if (!inquiry) {
+      return res.status(404).json({ error: 'Inquiry not found' });
+    }
+
+    res.status(200).json({ success: true, inquiry, message: 'Inquiry status updated' });
+  } catch (error) {
+    console.error("Error in PUT /admin/inquiries/:id/status:", error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+AdminRouter.delete('/inquiries/:id', requireAdmin, async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ error: 'Invalid inquiry ID' });
+    }
+
+    const deleted = await Inquiry.findByIdAndDelete(id).lean();
+    if (!deleted) {
+      return res.status(404).json({ error: 'Inquiry not found' });
+    }
+
+    res.status(200).json({ success: true, message: 'Inquiry deleted successfully', id });
+  } catch (error) {
+    console.error("Error in DELETE /admin/inquiries/:id:", error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
 export default AdminRouter;

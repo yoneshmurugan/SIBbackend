@@ -1,4 +1,5 @@
 import transporter from '../Auth/transporter.mjs';
+import { getContactAutoReplyTemplate } from '../Auth/emailTemplates.mjs';
 import express from 'express';
 import { MemberProfile, Vertical, Chapter, Region, Referral, Membership, TYFTB, Meeting, Event, OneToOneMeeting, Inquiry } from '../../schemas.mjs';
 import mongoose from 'mongoose';
@@ -652,11 +653,29 @@ Public.get('/upcoming-celebrations', async (req, res) => {
 });
 
 
+const escapeContactHtml = (value = "") =>
+  String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
+const buildTelHref = (phoneStr = "") => {
+  const cleaned = String(phoneStr).replace(/[^\d+]/g, "");
+  if (!cleaned) return "";
+  if (cleaned.startsWith("+")) return `tel:${cleaned}`;
+  if (/^[6-9]\d{9}$/.test(cleaned)) return `tel:+91${cleaned}`;
+  if (/^0[6-9]\d{9}$/.test(cleaned)) return `tel:+91${cleaned.slice(1)}`;
+  if (/^91[6-9]\d{9}$/.test(cleaned)) return `tel:+${cleaned}`;
+  return `tel:${cleaned}`;
+};
+
 Public.post('/contact-us', async (req, res) => {
   try {
-    const { name, email, phone, business, message } = req.body;
+    const { name, email, phone, business, message } = req.body || {};
 
-    if (!name || !email || !message) {
+    if (!name?.trim() || !email?.trim() || !message?.trim()) {
       return res.status(400).json({ error: "Name, email, and message are required." });
     }
 
@@ -665,7 +684,7 @@ Public.post('/contact-us', async (req, res) => {
       return res.status(400).json({ error: "Please enter a valid email address." });
     }
 
-    if (phone) {
+    if (phone && String(phone).trim()) {
       const cleanPhone = String(phone).replace(/[\s\-()]/g, "");
       const isIndian = /^(?:\+?91|0)?[6-9]\d{9}$/.test(cleanPhone);
       const isIntl = /^\+?[1-9]\d{9,14}$/.test(cleanPhone);
@@ -681,40 +700,58 @@ Public.post('/contact-us', async (req, res) => {
       timeStyle: 'medium'
     });
 
+    const cleanName = name.trim();
+    const cleanEmailInput = email.trim();
+    const cleanPhone = phone ? String(phone).trim() : '';
+    const cleanBusiness = business ? String(business).trim() : '';
+    const cleanMessage = message.trim();
+
     // 2. Save to database for permanent record
-    const inquiry = await Inquiry.create({
-      name: name.trim(),
-      email: email.trim().toLowerCase(),
-      phone: phone ? String(phone).trim() : '',
-      business: business ? String(business).trim() : '',
-      message: message.trim()
+    let inquiry = await Inquiry.create({
+      name: cleanName,
+      email: cleanEmailInput.toLowerCase(),
+      phone: cleanPhone,
+      business: cleanBusiness,
+      message: cleanMessage
     });
 
-    // 3. Format email notification
+    // 3. Format admin notification and instant auto-reply emails
     const senderEmail = process.env.GMAIL || "sibconnect2025@gmail.com";
     const recipientEmail = process.env.CONTACT_EMAIL || "senguntharinbusinesserode@gmail.com";
-    
+    const telHref = buildTelHref(cleanPhone);
+
+    const safeName = escapeContactHtml(cleanName);
+    const safeEmail = escapeContactHtml(cleanEmailInput);
+    const safePhone = escapeContactHtml(cleanPhone || 'Not provided');
+    const safeBusiness = escapeContactHtml(cleanBusiness || 'Not provided');
+    const safeDate = escapeContactHtml(submissionDate);
+    const safeMessageHtml = escapeContactHtml(cleanMessage).replace(/\r?\n/g, '<br/>');
+
     const plainText = [
       "NEW CONTACT FORM SUBMISSION - SENGUNTHAR IN BUSINESS (SIB)",
       "---------------------------------------------------------",
       `Date & Time Filled: ${submissionDate}`,
-      `Full Name:          ${name.trim()}`,
-      `Email Address:      ${email.trim()}`,
-      `Phone Number:       ${phone ? String(phone).trim() : "Not provided"}`,
-      `Business Name:      ${business ? String(business).trim() : "Not provided"}`,
+      `Full Name:          ${cleanName}`,
+      `Email Address:      ${cleanEmailInput}`,
+      `Phone Number:       ${cleanPhone || "Not provided"}`,
+      `Business Name:      ${cleanBusiness || "Not provided"}`,
       "",
       "Message:",
-      message.trim(),
+      cleanMessage,
       "",
       "---------------------------------------------------------",
       "Received from SIB Official Website Contact Form. Logged in MongoDB."
     ].join("\n");
 
+    const callButtonHtml = telHref
+      ? `<a href="${telHref}" style="display: inline-block; background-color: #d4b896; color: #0a2342; padding: 10px 24px; border-radius: 8px; text-decoration: none; font-size: 13px; font-weight: bold; margin: 4px 6px;">1-Click Call (${safePhone})</a>`
+      : '';
+
     const mailOptions = {
       from: `"SIB Website Contact" <${senderEmail}>`,
       to: recipientEmail,
-      replyTo: email.trim(),
-      subject: `New SIB Contact Inquiry from ${name.trim()} (${submissionDate})`,
+      replyTo: cleanEmailInput,
+      subject: `New SIB Contact Inquiry from ${cleanName} (${submissionDate})`,
       text: plainText,
       html: `
         <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e5e7eb; border-radius: 12px; overflow: hidden;">
@@ -727,36 +764,37 @@ Public.post('/contact-us', async (req, res) => {
             <table style="width: 100%; border-collapse: collapse;">
               <tr>
                 <td style="padding: 10px 0; border-bottom: 1px solid #f3f4f6; color: #6b7280; font-size: 13px; width: 140px; font-weight: bold;">Date & Time Filled:</td>
-                <td style="padding: 10px 0; border-bottom: 1px solid #f3f4f6; color: #111827; font-size: 14px; font-weight: 600;">${submissionDate}</td>
+                <td style="padding: 10px 0; border-bottom: 1px solid #f3f4f6; color: #111827; font-size: 14px; font-weight: 600;">${safeDate}</td>
               </tr>
               <tr>
                 <td style="padding: 10px 0; border-bottom: 1px solid #f3f4f6; color: #6b7280; font-size: 13px; width: 140px; font-weight: bold;">Full Name:</td>
-                <td style="padding: 10px 0; border-bottom: 1px solid #f3f4f6; color: #111827; font-size: 14px; font-weight: 600;">${name.trim()}</td>
+                <td style="padding: 10px 0; border-bottom: 1px solid #f3f4f6; color: #111827; font-size: 14px; font-weight: 600;">${safeName}</td>
               </tr>
               <tr>
                 <td style="padding: 10px 0; border-bottom: 1px solid #f3f4f6; color: #6b7280; font-size: 13px; font-weight: bold;">Email Address:</td>
-                <td style="padding: 10px 0; border-bottom: 1px solid #f3f4f6; color: #111827; font-size: 14px;"><a href="mailto:${email.trim()}" style="color: #0a2342; text-decoration: none;">${email.trim()}</a></td>
+                <td style="padding: 10px 0; border-bottom: 1px solid #f3f4f6; color: #111827; font-size: 14px;"><a href="mailto:${safeEmail}" style="color: #0a2342; text-decoration: none;">${safeEmail}</a></td>
               </tr>
               <tr>
                 <td style="padding: 10px 0; border-bottom: 1px solid #f3f4f6; color: #6b7280; font-size: 13px; font-weight: bold;">Phone Number:</td>
-                <td style="padding: 10px 0; border-bottom: 1px solid #f3f4f6; color: #111827; font-size: 14px;">${phone ? String(phone).trim() : 'Not provided'}</td>
+                <td style="padding: 10px 0; border-bottom: 1px solid #f3f4f6; color: #111827; font-size: 14px;">${telHref ? `<a href="${telHref}" style="color: #0a2342; text-decoration: none; font-weight: 600;">${safePhone}</a>` : safePhone}</td>
               </tr>
               <tr>
                 <td style="padding: 10px 0; border-bottom: 1px solid #f3f4f6; color: #6b7280; font-size: 13px; font-weight: bold;">Business Name:</td>
-                <td style="padding: 10px 0; border-bottom: 1px solid #f3f4f6; color: #111827; font-size: 14px;">${business ? String(business).trim() : 'Not provided'}</td>
+                <td style="padding: 10px 0; border-bottom: 1px solid #f3f4f6; color: #111827; font-size: 14px;">${safeBusiness}</td>
               </tr>
               <tr>
                 <td style="padding: 14px 0 6px 0; color: #6b7280; font-size: 13px; font-weight: bold;" colspan="2">Message:</td>
               </tr>
               <tr>
                 <td colspan="2" style="background-color: #f9fafb; padding: 16px; border-radius: 8px; color: #374151; font-size: 14px; line-height: 1.6; border: 1px solid #e5e7eb;">
-                  ${message.trim().replace(/\n/g, '<br/>')}
+                  ${safeMessageHtml}
                 </td>
               </tr>
             </table>
 
             <div style="margin-top: 24px; padding-top: 16px; border-top: 1px solid #e5e7eb; text-align: center;">
-              <a href="mailto:${email.trim()}?subject=Re: Your inquiry to Sengunthar In Business" style="display: inline-block; background-color: #0a2342; color: #ffffff; padding: 10px 24px; border-radius: 8px; text-decoration: none; font-size: 13px; font-weight: bold;">
+              ${callButtonHtml}
+              <a href="mailto:${safeEmail}?subject=Re:%20Your%20inquiry%20to%20Sengunthar%20In%20Business" style="display: inline-block; background-color: #0a2342; color: #ffffff; padding: 10px 24px; border-radius: 8px; text-decoration: none; font-size: 13px; font-weight: bold; margin: 4px 6px;">
                 Reply Directly via Email
               </a>
             </div>
@@ -769,16 +807,62 @@ Public.post('/contact-us', async (req, res) => {
       `
     };
 
-    // 4. Await email delivery so serverless runtimes (e.g. Vercel) don't terminate prematurely
-    try {
-      const emailInfo = await transporter.sendMail(mailOptions);
-      console.log("Contact email sent successfully:", emailInfo.messageId, emailInfo.response);
-    } catch (emailErr) {
-      console.error("Error sending contact email notification:", emailErr);
+    const autoReplyTemplate = getContactAutoReplyTemplate({
+      name: cleanName,
+      email: cleanEmailInput,
+      phone: cleanPhone,
+      business: cleanBusiness,
+      message: cleanMessage,
+      submissionDate
+    });
+
+    const autoReplyMailOptions = {
+      from: `"Sengunthar In Business" <${senderEmail}>`,
+      to: cleanEmailInput,
+      replyTo: recipientEmail,
+      subject: autoReplyTemplate.subject,
+      text: autoReplyTemplate.text,
+      html: autoReplyTemplate.html
+    };
+
+    // 4. Await both email deliveries concurrently so serverless runtimes (e.g. Vercel) don't terminate prematurely
+    const [adminMailResult, autoReplyResult] = await Promise.allSettled([
+      transporter.sendMail(mailOptions),
+      transporter.sendMail(autoReplyMailOptions)
+    ]);
+
+    if (adminMailResult.status === 'fulfilled') {
+      console.log("Contact email sent successfully:", adminMailResult.value?.messageId, adminMailResult.value?.response);
+    } else {
+      console.error("Error sending contact email notification:", adminMailResult.reason);
+    }
+
+    let autoReplySent = false;
+    if (autoReplyResult.status === 'fulfilled') {
+      autoReplySent = true;
+      console.log("Contact auto-reply sent successfully:", autoReplyResult.value?.messageId, autoReplyResult.value?.response);
+      try {
+        const updatedInquiry = await Inquiry.findByIdAndUpdate(
+          inquiry._id,
+          { $set: { autoReplySent: true } },
+          { new: true }
+        );
+        if (updatedInquiry) {
+          inquiry = updatedInquiry;
+        } else {
+          inquiry.autoReplySent = true;
+        }
+      } catch (updateErr) {
+        console.error("Error updating inquiry.autoReplySent:", updateErr);
+      }
+    } else {
+      console.error("Error sending contact auto-reply email:", autoReplyResult.reason);
     }
 
     res.status(200).json({
       success: true,
+      inquiry,
+      autoReplySent,
       message: "Thank you for reaching out! Your message has been sent successfully."
     });
   } catch (error) {

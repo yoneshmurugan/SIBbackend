@@ -48,6 +48,49 @@ export const authenticateCookie = async (req, res, next) => {
   }
 };
 
+export const requireAdmin = async (req, res, next) => {
+  try {
+    let uid = req.uid;
+
+    if (!uid) {
+      let sessionCookie = req.cookies?.session;
+      if (!sessionCookie && req.headers?.authorization?.startsWith('Bearer ')) {
+        sessionCookie = req.headers.authorization.split('Bearer ')[1]?.trim();
+      }
+
+      if (!sessionCookie) {
+        return res.status(401).json({ message: "Unauthorized", error: "Authentication required" });
+      }
+
+      try {
+        const decodedClaims = await admin.auth().verifySessionCookie(sessionCookie, true);
+        req.user = decodedClaims;
+        req.uid = decodedClaims.uid;
+        uid = decodedClaims.uid;
+      } catch (err) {
+        return res.status(401).json({ message: "Unauthorized", error: err.message || "Invalid or expired session" });
+      }
+    }
+
+    if (!uid) {
+      return res.status(401).json({ message: "Unauthorized", error: "Missing user id." });
+    }
+
+    const admins = (process.env.ADMIN_UIDS || "")
+      .split(",")
+      .map((id) => id.trim())
+      .filter(Boolean);
+
+    if (!admins.includes(String(uid).trim())) {
+      return res.status(403).json({ error: "Forbidden: Admin access required" });
+    }
+
+    next();
+  } catch (err) {
+    return res.status(500).json({ error: err.message || "Internal Server Error" });
+  }
+};
+
 export function handleValidationErrors(req, res, next) {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
