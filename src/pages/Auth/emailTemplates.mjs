@@ -396,3 +396,138 @@ export const getContactAutoReplyTemplate = ({
 
   return { subject, text, html };
 };
+
+export const getEmailUpdatedResetTemplate = ({
+  username = "",
+  newEmail = "",
+  resetLink = ""
+} = {}) => {
+  const cleanUsername = String(username || "").trim() || "Member";
+  const cleanNewEmail = String(newEmail || "").trim();
+  const cleanResetLink = String(resetLink || "").trim();
+
+  const safeUsername = escapeHtml(cleanUsername);
+  const safeNewEmail = escapeHtml(cleanNewEmail);
+  const safeResetLink = escapeHtml(cleanResetLink);
+
+  const subject = "Your SIB Portal Login Email Has Been Updated";
+
+  const text = [
+    `Dear ${cleanUsername},`,
+    "",
+    "Your Sengunthar In Business (SIB) Portal login email address has been updated by an administrator.",
+    "",
+    `Updated Login Email: ${cleanNewEmail}`,
+    "",
+    "If you already have a password set on your account, your existing password remains valid and you can sign in immediately using your updated email address (or registered mobile number).",
+    "",
+    "If you need to set a new password or reset your current password, use the link below:",
+    cleanResetLink,
+    "",
+    "All your past slips, membership ID, chapter history, and badges remain completely intact.",
+    "",
+    "Need help? Contact us at sibconnect2025@gmail.com",
+    "Portal: https://www.senguntharinbusiness.in",
+    "",
+    "Regards,",
+    "Sengunthar In Business (SIB) Team"
+  ].join("\n");
+
+  const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>${subject}</title>
+</head>
+<body style="margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f9f7f3; color: #1f2937;">
+  <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="background-color: #f9f7f3; padding: 36px 16px;">
+    <tr>
+      <td align="center">
+        <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="max-width: 600px; background-color: #ffffff; border-radius: 12px; overflow: hidden; border: 1px solid #e5e7eb; box-shadow: 0 4px 12px rgba(10, 35, 66, 0.08);">
+          <!-- Header -->
+          <tr>
+            <td style="background-color: #0a2342; padding: 30px 32px 26px; text-align: center; border-bottom: 4px solid #d4b896;">
+              <img src="https://www.senguntharinbusiness.in/assets/logo.webp" alt="Sengunthar In Business Logo" style="height: 58px; width: auto; max-width: 100%; display: block; margin: 0 auto 14px auto;">
+              <div style="font-size: 12px; font-weight: 700; color: #d4b896; text-transform: uppercase; letter-spacing: 2px; margin-bottom: 6px;">
+                Sengunthar In Business
+              </div>
+              <h1 style="margin: 0; font-size: 22px; font-weight: 700; color: #ffffff; line-height: 1.3;">
+                Login Email Updated
+              </h1>
+            </td>
+          </tr>
+
+          <!-- Content -->
+          <tr>
+            <td style="padding: 32px 32px 28px;">
+              <p style="margin: 0 0 14px; font-size: 16px; font-weight: 700; color: #0a2342;">
+                Dear ${safeUsername},
+              </p>
+              <p style="margin: 0 0 20px; font-size: 15px; line-height: 1.65; color: #374151;">
+                Your <strong>Sengunthar In Business (SIB) Portal</strong> login email address has been updated by an administrator.
+              </p>
+
+              <div style="background-color: #f9f7f3; border: 1px solid #e5e7eb; border-left: 4px solid #d4b896; border-radius: 8px; padding: 18px 20px; margin-bottom: 22px;">
+                <div style="font-size: 11px; font-weight: 700; color: #6b7280; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 6px;">
+                  Updated Login Email
+                </div>
+                <div style="font-size: 16px; font-weight: 700; color: #059669; word-break: break-all;">
+                  ${safeNewEmail}
+                </div>
+              </div>
+
+              <p style="margin: 0 0 24px; font-size: 14px; line-height: 1.6; color: #4b5563;">
+                Your existing password remains valid if already set, so you can sign in immediately with your updated email address. If you would like to set a new password or reset your current password, click the button below:
+              </p>
+
+              <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="margin-bottom: 24px;">
+                <tr>
+                  <td align="center">
+                    <a href="${safeResetLink}" style="display: inline-block; background-color: #059669; color: #ffffff; font-size: 15px; font-weight: 700; text-decoration: none; padding: 14px 32px; border-radius: 8px;">
+                      Set / Reset Password
+                    </a>
+                  </td>
+                </tr>
+              </table>
+
+              <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px 16px; margin-bottom: 18px;">
+                <p style="margin: 0 0 6px; font-size: 12px; font-weight: 600; color: #475569;">
+                  If the button above does not work, copy and paste this link into your browser:
+                </p>
+                <p style="margin: 0; font-size: 12px; color: #059669; word-break: break-all;">
+                  <a href="${safeResetLink}" style="color: #059669; text-decoration: underline;">${safeResetLink}</a>
+                </p>
+              </div>
+
+              <p style="margin: 0; font-size: 13px; line-height: 1.5; color: #6b7280;">
+                All of your membership details, chapter records, referrals, and business history remain unchanged. If you did not expect this update, please contact your chapter coordinator or reach out to us immediately.
+              </p>
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td style="background-color: #0a2342; padding: 20px 32px; text-align: center;">
+              <p style="margin: 0 0 6px; font-size: 13px; color: #d4b896; font-weight: 600;">
+                Sengunthar In Business
+              </p>
+              <p style="margin: 0 0 6px; font-size: 12px; color: #e5e7eb;">
+                <a href="mailto:sibconnect2025@gmail.com" style="color: #ffffff; text-decoration: none;">sibconnect2025@gmail.com</a>
+                &nbsp;|&nbsp;
+                <a href="https://www.senguntharinbusiness.in" style="color: #d4b896; text-decoration: none;">www.senguntharinbusiness.in</a>
+              </p>
+              <p style="margin: 0; font-size: 11px; color: #9ca3af;">
+                &copy; ${new Date().getFullYear()} Sengunthar In Business. All rights reserved.
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  return { subject, text, html };
+};

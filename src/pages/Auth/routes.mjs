@@ -16,21 +16,94 @@ import { authenticateCookie } from "../../middlewares.mjs";
 
 const router = express.Router();
 
-router.post("/signup", signupValidator, handleValidation, async (req, res) => {
+const escapeRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const trimSignupInputs = (req, _res, next) => {
+  if (req.body && typeof req.body === "object") {
+    if (typeof req.body.username === "string") req.body.username = req.body.username.trim();
+    if (typeof req.body.email === "string") req.body.email = req.body.email.trim();
+  }
+  next();
+};
+
+router.post("/signup", trimSignupInputs, signupValidator, handleValidation, async (req, res) => {
   const { username, email, phone_number, status, date_joined, password } = req.body;
-  const dateJoined = req.body.date_joined ? new Date(req.body.date_joined) : new Date();
+  const cleanUsername = typeof username === "string" ? username.trim() : "";
+  const cleanEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+  const cleanPhone = typeof phone_number === "string" ? phone_number.replace(/[\s\-()]/g, "").trim() : "";
+  const dateJoined = date_joined ? new Date(date_joined) : new Date();
+
+  if (!cleanUsername || !cleanEmail) {
+    return res.status(400).json({ error: "Username and email are required" });
+  }
+
+  let firebaseUser = null;
   try {
-    const user = await admin.auth().createUser({ email, password, username });
-    const newUser = new User({ user_id: user.uid, email, username, phone_number, status, date_joined: dateJoined });
-    await newUser.save();
-    await transporter.sendMail({
-      from: '"SIB - Sengundhar in Business" <sibconnect2025@gmail.com>',
-      to: email,
-      subject: "Your SIB Portal Login Credentials",
-      html: getWelcomeEmailTemplate(email, req.body.password)
+    const [existingUsername, existingEmail] = await Promise.all([
+      User.findOne({
+        username: { $regex: new RegExp(`^\\s*${escapeRegex(cleanUsername)}\\s*$`, "i") }
+      }).select("_id"),
+      User.findOne({
+        email: { $regex: new RegExp(`^\\s*${escapeRegex(cleanEmail)}\\s*$`, "i") }
+      }).select("_id")
+    ]);
+
+    if (existingUsername) {
+      return res.status(409).json({ error: "Username is already taken by another member" });
+    }
+    if (existingEmail) {
+      return res.status(409).json({ error: "Email address is already registered" });
+    }
+
+    firebaseUser = await admin.auth().createUser({
+      email: cleanEmail,
+      password,
+      displayName: cleanUsername
     });
-    return res.status(201).json({ message: "User created", uid: newUser._id });
+
+    const newUser = new User({
+      user_id: firebaseUser.uid,
+      email: cleanEmail,
+      username: cleanUsername,
+      phone_number: cleanPhone,
+      status,
+      date_joined: dateJoined
+    });
+
+    try {
+      await newUser.save();
+    } catch (dbError) {
+      if (firebaseUser?.uid) {
+        try {
+          await admin.auth().deleteUser(firebaseUser.uid);
+        } catch (rollbackErr) {
+          console.error("Failed to rollback Firebase user after DB save error:", firebaseUser.uid, rollbackErr);
+        }
+      }
+      if (dbError?.code === 11000) {
+        return res.status(409).json({ error: "Username or email is already registered" });
+      }
+      throw dbError;
+    }
+
+    let emailSent = true;
+    try {
+      await transporter.sendMail({
+        from: `"SIB - Sengundhar in Business" <${process.env.GMAIL || "sibconnect2025@gmail.com"}>`,
+        to: cleanEmail,
+        subject: "Your SIB Portal Login Credentials",
+        html: getWelcomeEmailTemplate(cleanEmail, password)
+      });
+    } catch (mailError) {
+      emailSent = false;
+      console.error("Failed to send welcome email during /auth/signup:", mailError);
+    }
+
+    return res.status(201).json({ message: "User created", uid: newUser._id, emailSent });
   } catch (error) {
+    if (error?.code === "auth/email-already-exists") {
+      return res.status(409).json({ error: "Email address is already registered" });
+    }
     return res.status(400).json({ error: error.message });
   }
 });

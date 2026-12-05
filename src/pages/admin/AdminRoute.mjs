@@ -6,6 +6,39 @@ import { Chapter, Membership, OneToOneMeeting, Referral, TYFTB, Vertical, Region
 import mongoose from 'mongoose';
 import { requireAdmin } from "../../middlewares.mjs";
 import admin from "../Auth/firebase.mjs";
+import transporter from "../Auth/transporter.mjs";
+import { getWelcomeEmailTemplate, getEmailUpdatedResetTemplate } from "../Auth/emailTemplates.mjs";
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const PHONE_REGEX = /^\+?[0-9]{7,20}$/;
+
+const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const caseInsensitiveExactRegex = (value) =>
+  new RegExp(`^\\s*${escapeRegex(String(value).trim())}\\s*$`, 'i');
+
+const addMonths = (date, months) => {
+  const d = new Date(date);
+  d.setMonth(d.getMonth() + months);
+  return d;
+};
+
+async function computeNextIdno() {
+  const existingMemberships = await Membership.find({ idno: { $exists: true, $ne: null } })
+    .select('idno')
+    .lean();
+  let maxIdnoNum = 1000;
+  for (const m of existingMemberships) {
+    const match = String(m.idno || '').match(/^SIB(\d+)$/i);
+    if (match) {
+      const num = parseInt(match[1], 10);
+      if (!Number.isNaN(num) && num > maxIdnoNum) {
+        maxIdnoNum = num;
+      }
+    }
+  }
+  return `SIB${maxIdnoNum + 1}`;
+}
 
 const AdminRouter = express.Router();
 
@@ -371,21 +404,29 @@ AdminRouter.get('/chapter-revenue', async (req, res) => {
     }
 });
 
-AdminRouter.delete('/user', async (req, res) => {
+AdminRouter.delete('/user', requireAdmin, async (req, res) => {
     try {
-        const userId = req.query.userId;
+        const userId = typeof req.query.userId === 'string' ? req.query.userId.trim() : '';
         if (!userId) {
             return res.status(400).json({ error: 'userId query parameter is required' });
         }
-
-        const membership = await Membership.findById(userId).populate('user_id');
-        if (!membership || !membership.user_id) {
-            return res.status(404).json({ error: 'Membership or user not found' });
+        if (!mongoose.Types.ObjectId.isValid(userId)) {
+            return res.status(400).json({ error: 'Invalid userId' });
         }
 
-        const user = membership.user_id;
+        let membership = await Membership.findById(userId).populate('user_id');
+        let user = membership?.user_id || null;
 
-        await User.findByIdAndDelete(user._id);
+        if (!membership) {
+            user = await User.findById(userId);
+            if (user) {
+                membership = await Membership.findOne({ user_id: user._id });
+            }
+        }
+
+        if (!user) {
+            return res.status(404).json({ error: 'Membership or user not found' });
+        }
 
         if (user.user_id) {
             try {
@@ -397,7 +438,12 @@ AdminRouter.delete('/user', async (req, res) => {
             }
         }
 
-        await Membership.findByIdAndDelete(userId);
+        await MemberProfile.deleteOne({ user_id: user._id });
+        await User.findByIdAndDelete(user._id);
+        await Membership.deleteMany({ user_id: user._id });
+        if (membership?._id) {
+            await Membership.findByIdAndDelete(membership._id);
+        }
 
         res.status(200).json({ message: 'User and related data deleted successfully' });
     } catch (error) {
@@ -441,42 +487,373 @@ AdminRouter.put('/blockuser', async (req, res) => {
 });
 
 
-AdminRouter.put('/change-username', async (req, res) => {
+AdminRouter.put('/change-username', requireAdmin, async (req, res) => {
   try {
-    const { user_id, new_username } = req.body;
-    
-    if (!user_id || !new_username) {
+    const { user_id, new_username } = req.body || {};
+    const trimmedUsername = typeof new_username === 'string' ? new_username.trim() : '';
+
+    if (!user_id || !trimmedUsername) {
       return res.status(400).json({ error: "user_id and new_username are required" });
     }
 
-    if (new_username.length > 50) {
-      return res.status(400).json({ error: "Username must be 50 characters or less" });
+    if (!mongoose.Types.ObjectId.isValid(String(user_id))) {
+      return res.status(400).json({ error: "Invalid user_id" });
     }
 
-    // Check if new_username is already taken by another user (case-insensitive)
-    const existingUser = await User.findOne({ 
-      username: { $regex: new RegExp('^' + new_username + '$', 'i') } 
-    });
-
-    if (existingUser && existingUser._id.toString() !== user_id) {
-      return res.status(409).json({ error: "Username is already taken by another member" });
+    if (trimmedUsername.length < 2 || trimmedUsername.length > 50) {
+      return res.status(400).json({ error: "Username must be between 2 and 50 characters" });
     }
 
-    // Update the user
-    const updatedUser = await User.findByIdAndUpdate(
-      user_id,
-      { username: new_username },
-      { new: true }
-    );
-
-    if (!updatedUser) {
+    const targetUser = await User.findById(user_id);
+    if (!targetUser) {
       return res.status(404).json({ error: "User not found" });
     }
 
-    res.status(200).json({ message: "Username successfully updated", user: updatedUser, MemberProfile });
+    // Check if new_username is already taken by another user (case-insensitive, regex-escaped)
+    const existingUser = await User.findOne({
+      _id: { $ne: targetUser._id },
+      username: { $regex: caseInsensitiveExactRegex(trimmedUsername) }
+    }).select('_id');
+
+    if (existingUser) {
+      return res.status(409).json({ error: "Username is already taken by another member" });
+    }
+
+    const previousUsername = targetUser.username;
+    let firebaseSynced = false;
+    if (targetUser.user_id) {
+      try {
+        await admin.auth().updateUser(targetUser.user_id, { displayName: trimmedUsername });
+        firebaseSynced = true;
+      } catch (fbErr) {
+        if (fbErr.code !== 'auth/user-not-found') {
+          throw fbErr;
+        }
+      }
+    }
+
+    let updatedUser;
+    try {
+      updatedUser = await User.findByIdAndUpdate(
+        targetUser._id,
+        { $set: { username: trimmedUsername } },
+        { new: true, runValidators: true }
+      );
+    } catch (dbErr) {
+      if (firebaseSynced && targetUser.user_id) {
+        await admin.auth().updateUser(targetUser.user_id, { displayName: previousUsername }).catch((rollbackErr) => {
+          console.error("Failed to rollback Firebase displayName:", rollbackErr);
+        });
+      }
+      if (dbErr?.code === 11000) {
+        return res.status(409).json({ error: "Username is already taken by another member" });
+      }
+      throw dbErr;
+    }
+
+    return res.status(200).json({ message: "Username successfully updated", user: updatedUser });
   } catch (error) {
     console.error("Error changing username:", error);
-    res.status(500).json({ error: "Internal server error" });
+    return res.status(500).json({ error: error.message || "Internal server error" });
+  }
+});
+
+AdminRouter.put('/change-email', requireAdmin, async (req, res) => {
+  try {
+    const { user_id, new_email } = req.body || {};
+    const normalizedEmail = typeof new_email === 'string' ? new_email.trim().toLowerCase() : '';
+
+    if (!user_id || !normalizedEmail) {
+      return res.status(400).json({ error: "user_id and new_email are required" });
+    }
+
+    if (!mongoose.Types.ObjectId.isValid(String(user_id))) {
+      return res.status(400).json({ error: "Invalid user_id" });
+    }
+
+    if (normalizedEmail.length > 100 || !EMAIL_REGEX.test(normalizedEmail)) {
+      return res.status(400).json({ error: "Please provide a valid email address" });
+    }
+
+    const user = await User.findById(user_id);
+    if (!user) {
+      return res.status(404).json({ error: "User not found" });
+    }
+    if (!user.user_id) {
+      return res.status(400).json({ error: "User does not have a linked Firebase account" });
+    }
+
+    const existingDbUser = await User.findOne({
+      _id: { $ne: user._id },
+      email: { $regex: caseInsensitiveExactRegex(normalizedEmail) }
+    }).select('_id');
+
+    if (existingDbUser) {
+      return res.status(409).json({ error: "Email address is already in use by another member" });
+    }
+
+    try {
+      const firebaseExisting = await admin.auth().getUserByEmail(normalizedEmail);
+      if (firebaseExisting && firebaseExisting.uid !== user.user_id) {
+        return res.status(409).json({ error: "Email address is already associated with another login account" });
+      }
+    } catch (fbLookupErr) {
+      if (fbLookupErr.code !== 'auth/user-not-found') {
+        throw fbLookupErr;
+      }
+    }
+
+    let previousFirebaseEmail = user.email;
+    try {
+      const currentFirebaseUser = await admin.auth().getUser(user.user_id);
+      if (currentFirebaseUser?.email) {
+        previousFirebaseEmail = currentFirebaseUser.email;
+      }
+    } catch (fbGetErr) {
+      if (fbGetErr.code === 'auth/user-not-found') {
+        return res.status(404).json({ error: "Firebase authentication account not found" });
+      }
+      throw fbGetErr;
+    }
+
+    try {
+      await admin.auth().updateUser(user.user_id, { email: normalizedEmail });
+    } catch (fbUpdateErr) {
+      if (fbUpdateErr.code === 'auth/email-already-exists') {
+        return res.status(409).json({ error: "Email address is already associated with another login account" });
+      }
+      if (fbUpdateErr.code === 'auth/invalid-email') {
+        return res.status(400).json({ error: "Please provide a valid email address" });
+      }
+      throw fbUpdateErr;
+    }
+
+    let updatedUser;
+    try {
+      updatedUser = await User.findByIdAndUpdate(
+        user._id,
+        { $set: { email: normalizedEmail } },
+        { new: true, runValidators: true }
+      );
+    } catch (dbErr) {
+      if (previousFirebaseEmail && previousFirebaseEmail.toLowerCase() !== normalizedEmail) {
+        await admin.auth().updateUser(user.user_id, { email: previousFirebaseEmail }).catch((rollbackErr) => {
+          console.error("Failed to rollback Firebase email after DB failure:", rollbackErr);
+        });
+      }
+      if (dbErr?.code === 11000) {
+        return res.status(409).json({ error: "Email address is already in use by another member" });
+      }
+      throw dbErr;
+    }
+
+    let emailSent = false;
+    try {
+      const resetLink = await admin.auth().generatePasswordResetLink(normalizedEmail);
+      const template = getEmailUpdatedResetTemplate({
+        username: updatedUser.username,
+        newEmail: normalizedEmail,
+        resetLink
+      });
+      const senderEmail = process.env.GMAIL || 'sibconnect2025@gmail.com';
+      await transporter.sendMail({
+        from: `"SIB - Sengunthar In Business" <${senderEmail}>`,
+        to: normalizedEmail,
+        subject: template.subject,
+        text: template.text,
+        html: template.html
+      });
+      emailSent = true;
+    } catch (mailErr) {
+      console.error("Failed to send email-updated reset notification:", mailErr);
+    }
+
+    return res.status(200).json({
+      message: emailSent
+        ? "Email successfully updated and password reset notification sent"
+        : "Email successfully updated, but notification email could not be sent",
+      user: updatedUser,
+      emailSent
+    });
+  } catch (error) {
+    console.error("Error changing email:", error);
+    return res.status(500).json({ error: error.message || "Internal server error" });
+  }
+});
+
+AdminRouter.post('/create-member', requireAdmin, async (req, res) => {
+  try {
+    const {
+      username,
+      email,
+      phone_number,
+      password,
+      role,
+      chapter_name,
+      chapter_id,
+      join_date,
+      renewal_date,
+      status,
+      membership_status
+    } = req.body || {};
+
+    const cleanUsername = typeof username === 'string' ? username.trim() : '';
+    const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const cleanPhone = typeof phone_number === 'string' ? phone_number.replace(/[\s\-()]/g, '').trim() : '';
+    const rawPassword = typeof password === 'string' ? password : '';
+    const cleanRole = typeof role === 'string' ? role.trim() : '';
+    const cleanChapterId = typeof chapter_id === 'string' ? chapter_id.trim() : '';
+    const cleanChapterName = typeof chapter_name === 'string' ? chapter_name.trim() : '';
+
+    if (!cleanUsername || cleanUsername.length < 2 || cleanUsername.length > 50) {
+      return res.status(400).json({ error: "Username must be between 2 and 50 characters" });
+    }
+    if (!cleanEmail || cleanEmail.length > 100 || !EMAIL_REGEX.test(cleanEmail)) {
+      return res.status(400).json({ error: "Please provide a valid email address" });
+    }
+    if (!cleanPhone || !PHONE_REGEX.test(cleanPhone)) {
+      return res.status(400).json({ error: "Please provide a valid phone number" });
+    }
+    if (!rawPassword || rawPassword.length < 6 || rawPassword.length > 128) {
+      return res.status(400).json({ error: "Password must be between 6 and 128 characters" });
+    }
+    if (!cleanRole || cleanRole.length > 50) {
+      return res.status(400).json({ error: "Valid role (max 50 characters) is required" });
+    }
+    if (!cleanChapterId && !cleanChapterName) {
+      return res.status(400).json({ error: "chapter_id or chapter_name is required" });
+    }
+    if (cleanChapterId && !mongoose.Types.ObjectId.isValid(cleanChapterId)) {
+      return res.status(400).json({ error: "Invalid chapter_id" });
+    }
+
+    const joinDate = join_date !== undefined && join_date !== null && String(join_date).trim() !== ''
+      ? new Date(join_date)
+      : new Date();
+    if (Number.isNaN(joinDate.getTime())) {
+      return res.status(400).json({ error: "join_date must be a valid date" });
+    }
+
+    const renewalDate = renewal_date !== undefined && renewal_date !== null && String(renewal_date).trim() !== ''
+      ? new Date(renewal_date)
+      : addMonths(joinDate, 6);
+    if (Number.isNaN(renewalDate.getTime())) {
+      return res.status(400).json({ error: "renewal_date must be a valid date" });
+    }
+    if (renewalDate < joinDate) {
+      return res.status(400).json({ error: "renewal_date must be on or after join_date" });
+    }
+
+    const chapter = cleanChapterId
+      ? await Chapter.findById(cleanChapterId).select('_id chapter_name')
+      : await Chapter.findOne({ chapter_name: { $regex: caseInsensitiveExactRegex(cleanChapterName) } }).select('_id chapter_name');
+
+    if (!chapter) {
+      return res.status(404).json({ error: "Chapter not found" });
+    }
+
+    const [existingUsername, existingEmail] = await Promise.all([
+      User.findOne({ username: { $regex: caseInsensitiveExactRegex(cleanUsername) } }).select('_id'),
+      User.findOne({ email: { $regex: caseInsensitiveExactRegex(cleanEmail) } }).select('_id')
+    ]);
+
+    if (existingUsername) {
+      return res.status(409).json({ error: "Username is already taken by another member" });
+    }
+    if (existingEmail) {
+      return res.status(409).json({ error: "Email address is already registered" });
+    }
+
+    try {
+      const existingFb = await admin.auth().getUserByEmail(cleanEmail);
+      if (existingFb) {
+        return res.status(409).json({ error: "Email address is already registered" });
+      }
+    } catch (fbLookupErr) {
+      if (fbLookupErr.code !== 'auth/user-not-found') {
+        throw fbLookupErr;
+      }
+    }
+
+    const idno = await computeNextIdno();
+
+    let firebaseUser = null;
+    let newUser = null;
+    let userSaved = false;
+    let savedMembership = null;
+
+    try {
+      firebaseUser = await admin.auth().createUser({
+        email: cleanEmail,
+        password: rawPassword,
+        displayName: cleanUsername
+      });
+
+      newUser = new User({
+        user_id: firebaseUser.uid,
+        username: cleanUsername,
+        email: cleanEmail,
+        phone_number: cleanPhone,
+        status: typeof status === 'boolean' ? status : true,
+        date_joined: joinDate
+      });
+      await newUser.save();
+      userSaved = true;
+
+      const newMembership = new Membership({
+        user_id: newUser._id,
+        idno,
+        chapter_id: chapter._id,
+        role: cleanRole,
+        membership_status: typeof membership_status === 'boolean' ? membership_status : true,
+        join_date: joinDate,
+        renewal_date: renewalDate
+      });
+      savedMembership = await newMembership.save();
+    } catch (createErr) {
+      if (userSaved && newUser?._id) {
+        await User.findByIdAndDelete(newUser._id).catch((rollbackErr) => {
+          console.error("Failed to rollback MongoDB User in /admin/create-member:", newUser._id, rollbackErr);
+        });
+      }
+      if (firebaseUser?.uid) {
+        await admin.auth().deleteUser(firebaseUser.uid).catch((rollbackErr) => {
+          console.error("Failed to rollback Firebase user in /admin/create-member:", firebaseUser.uid, rollbackErr);
+        });
+      }
+      if (createErr?.code === 'auth/email-already-exists' || createErr?.code === 11000) {
+        return res.status(409).json({ error: "Username or email is already registered" });
+      }
+      if (createErr?.name === 'ValidationError') {
+        return res.status(400).json({ error: createErr.message });
+      }
+      throw createErr;
+    }
+
+    let emailSent = false;
+    try {
+      const senderEmail = process.env.GMAIL || 'sibconnect2025@gmail.com';
+      await transporter.sendMail({
+        from: `"SIB - Sengundhar in Business" <${senderEmail}>`,
+        to: cleanEmail,
+        subject: "Your SIB Portal Login Credentials",
+        html: getWelcomeEmailTemplate(cleanEmail, rawPassword)
+      });
+      emailSent = true;
+    } catch (mailErr) {
+      console.error("Failed to send welcome email in /admin/create-member:", mailErr);
+    }
+
+    return res.status(201).json({
+      message: 'Member created successfully',
+      uid: newUser._id,
+      membership: savedMembership,
+      idno,
+      emailSent
+    });
+  } catch (error) {
+    console.error("Error in POST /admin/create-member:", error);
+    return res.status(500).json({ error: error.message || "Internal server error" });
   }
 });
 

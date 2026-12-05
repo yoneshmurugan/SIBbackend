@@ -84,14 +84,16 @@ const userSchema = new mongoose.Schema({
     username: {
         type: String,
         required: true,
+        trim: true,
         maxlength: 50
     },
     email: {
         type: String,
         required: true,
         unique: true,
+        trim: true,
         maxlength: 100,
-        match: /^\w+([\.-]?\w+)*@\w+([\.-]?\w+)*(\.\w{2,3})+$/
+        match: /^[^\s@]+@[^\s@]+\.[^\s@]+$/
     },
     phone_number: {
         type: String,
@@ -120,6 +122,8 @@ const userSchema = new mongoose.Schema({
         timestamps: true
     }
 );
+
+userSchema.index({ username: 1 }, { unique: true, collation: { locale: 'en', strength: 2 } });
 
 export const User = mongoose.model("users", userSchema);
 try {
