@@ -9,7 +9,7 @@ const router = express.Router();
 
 router.get('/getchapteroverview', async (req, res) => {
 	try {
-
+		const now = new Date();
 		const [membercount, doc, chapterMemberships, summary] = await Promise.all([
 			Membership.countDocuments({ chapter_id: req.chapter._id, membership_status: true }),
 			Meeting.aggregate([
