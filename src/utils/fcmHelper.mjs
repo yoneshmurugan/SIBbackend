@@ -55,7 +55,14 @@ export const sendPushNotification = async (receiverIds, title, body, data = {}) 
         }
         const allTokens = Array.from(tokenSet);
 
-        if (allTokens.length === 0) return;
+        if (allTokens.length === 0) {
+            console.log("[FCM] Skipped push — no tokens found", {
+                receivers: receiverIds.length,
+                usersMatched: users.length,
+                title,
+            });
+            return { usersMatched: users.length, tokenCount: 0, successCount: 0, failureCount: 0, errorCodes: {} };
+        }
 
         // Sanitize data payload for FCM: all keys and values MUST be strings
         const sanitizedData = {};
@@ -70,6 +77,9 @@ export const sendPushNotification = async (receiverIds, title, body, data = {}) 
         // Firebase sendEachForMulticast accepts up to 500 tokens per batch
         const BATCH_SIZE = 500;
         const invalidTokens = [];
+        let totalSuccess = 0;
+        let totalFailure = 0;
+        const errorCodes = {};
 
         for (let i = 0; i < allTokens.length; i += BATCH_SIZE) {
             const tokenBatch = allTokens.slice(i, i + BATCH_SIZE);
@@ -109,11 +119,14 @@ export const sendPushNotification = async (receiverIds, title, body, data = {}) 
             };
 
             const response = await admin.messaging().sendEachForMulticast(message);
+            totalSuccess += response.successCount || 0;
+            totalFailure += response.failureCount || 0;
             
             if (response.failureCount > 0) {
                 response.responses.forEach((resp, idx) => {
                     if (!resp.success) {
-                        const errorCode = resp.error?.code;
+                        const errorCode = resp.error?.code || 'unknown';
+                        errorCodes[errorCode] = (errorCodes[errorCode] || 0) + 1;
                         // Identify invalid/expired tokens to remove from DB
                         if (
                             errorCode === 'messaging/invalid-registration-token' ||
@@ -126,6 +139,15 @@ export const sendPushNotification = async (receiverIds, title, body, data = {}) 
             }
         }
 
+        console.log("[FCM] Multicast complete", {
+            title,
+            usersMatched: users.length,
+            tokenCount: allTokens.length,
+            successCount: totalSuccess,
+            failureCount: totalFailure,
+            ...(totalFailure > 0 ? { errorCodes } : {}),
+        });
+
         // Cleanup invalid tokens from database in a single updateMany query
         if (invalidTokens.length > 0) {
             await User.updateMany(
@@ -133,6 +155,7 @@ export const sendPushNotification = async (receiverIds, title, body, data = {}) 
                 { $pull: { fcmTokens: { $in: invalidTokens } } }
             );
         }
+        return { usersMatched: users.length, tokenCount: allTokens.length, successCount: totalSuccess, failureCount: totalFailure, errorCodes };
     } catch (error) {
         console.error("Error sending push notification:", error);
     }
