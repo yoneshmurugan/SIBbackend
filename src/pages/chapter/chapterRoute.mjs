@@ -2,8 +2,7 @@ import express from 'express';
 import mongoose from 'mongoose';
 import { createChapterValidation, updateChapterValidation, idValidation } from '../../validators.mjs';
 import { handleValidationErrors } from '../../middlewares.mjs';
-import { Region, Chapter, Coordinator } from '../../schemas.mjs';
-import fetch from 'node-fetch';
+import { Region, Chapter, Coordinator, Gallery } from '../../schemas.mjs';
 
 const router = express.Router();
 

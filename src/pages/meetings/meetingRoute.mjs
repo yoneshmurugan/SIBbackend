@@ -8,7 +8,18 @@ import {
 import { handleValidationErrors,  mapNamesToIds } from '../../middlewares.mjs';
 import { Meeting, Membership, Notification } from '../../schemas.mjs';
 import { sendPushNotification } from '../../utils/fcmHelper.mjs';
-import { autoUpdateMeetingStatuses } from '../../utils/meetingStatusHelper.mjs';
+import { getMeetingTimeBounds } from '../../utils/meetingStatusHelper.mjs';
+
+function computeEffectiveMeetingStatus(meeting, now = new Date()) {
+  if (!meeting || (meeting.meeting_status !== 'upcoming' && meeting.meeting_status !== 'inprogress')) {
+    return meeting?.meeting_status;
+  }
+  const bounds = getMeetingTimeBounds(meeting);
+  if (!bounds) return meeting.meeting_status;
+  if (now >= bounds.endTime) return 'completed';
+  if (now >= bounds.startTime && now < bounds.endTime) return 'inprogress';
+  return meeting.meeting_status;
+}
 
 const router = express.Router();
 router.use('/attendance', AttendanceRouter)
@@ -89,9 +100,6 @@ router.post('/createmeeting',
 
 router.get('/getmeetings',  async (req, res) => {
   try {
-    if (req.chapter?._id) {
-      await autoUpdateMeetingStatuses(req.chapter._id);
-    }
     const docs = await Meeting.aggregate([
       { $match: { chapter_id: req.chapter._id } },
       { $sort: { meeting_date: -1, createdAt: -1 } },
@@ -120,7 +128,12 @@ router.get('/getmeetings',  async (req, res) => {
         }
       }
     ]);
-    res.status(200).json(docs);
+    const now = new Date();
+    const updatedDocs = docs.map(doc => ({
+      ...doc,
+      meeting_status: computeEffectiveMeetingStatus(doc, now)
+    }));
+    res.status(200).json(updatedDocs);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -128,9 +141,6 @@ router.get('/getmeetings',  async (req, res) => {
 
 router.get('/getfalsemeetings',  async (req, res) => {
   try {
-    if (req.chapter?._id) {
-      await autoUpdateMeetingStatuses(req.chapter._id);
-    }
     const docs = await Meeting.aggregate([
       { $match: { chapter_id: req.chapter._id, attendance_status: false } },
       { $sort: { createdAt: -1 } },
@@ -159,7 +169,12 @@ router.get('/getfalsemeetings',  async (req, res) => {
         }
       }
     ]);
-    res.status(200).json(docs);
+    const now = new Date();
+    const updatedDocs = docs.map(doc => ({
+      ...doc,
+      meeting_status: computeEffectiveMeetingStatus(doc, now)
+    }));
+    res.status(200).json(updatedDocs);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -238,10 +253,7 @@ router.delete('/deletemeetingbyid/:id',  idValidation, handleValidationErrors, a
 
 router.get('/getlatestmeeting', async (req, res) => {
   try {
-    if (req.chapter?._id) {
-      await autoUpdateMeetingStatuses(req.chapter._id);
-    }
-    const [doc] = await Meeting.aggregate([
+    const docs = await Meeting.aggregate([
       {
         $match: {
           chapter_id: req.chapter._id,
@@ -249,7 +261,6 @@ router.get('/getlatestmeeting', async (req, res) => {
         }
       },
       { $sort: { meeting_date: 1, meeting_time: 1 } },
-      { $limit: 1 },
       {
         $lookup: {
           from: 'chapters',
@@ -275,6 +286,8 @@ router.get('/getlatestmeeting', async (req, res) => {
         }
       }
     ]);
+    const now = new Date();
+    const doc = docs.find(d => computeEffectiveMeetingStatus(d, now) === 'upcoming');
     if (!doc) return res.status(404).json({ message: 'No upcoming meetings found' });
     res.status(200).json(doc);
   } catch (err) {

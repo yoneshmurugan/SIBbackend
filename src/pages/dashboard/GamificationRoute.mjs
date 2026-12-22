@@ -1,7 +1,6 @@
 import express from "express";
 import { 
     Membership, 
-    User, 
     Attendance, 
     OneToOneMeeting, 
     Referral, 
@@ -10,27 +9,23 @@ import {
     MemberProfile,
     EarnedBadge
 } from "../../schemas.mjs";
-import { authenticateCookie } from "../../middlewares.mjs";
+import { requireAdmin } from "../../middlewares.mjs";
 import { 
-    manuallyTriggerBadgeAwards, 
     ensureAllPastMonthlyBadgesAwarded, 
     calculateAndAwardMonthlyBadges 
 } from "../../utils/cronJobs.mjs";
 
 const router = express.Router();
 
-router.get("/leaderboard", authenticateCookie, async (req, res) => {
+router.get("/leaderboard", async (req, res) => {
     try {
         const chapterId = req.chapter._id;
-
-        // Auto-heal: ensure past months are awarded so badges display on leaderboard
-        ensureAllPastMonthlyBadgesAwarded().catch(err => console.error("Auto-heal badges error:", err));
 
         // 1. Get all active members in the chapter
         const memberships = await Membership.find({ 
             chapter_id: chapterId, 
             membership_status: true 
-        }).populate('user_id', 'username');
+        }).populate('user_id', 'username').lean();
 
         // Filter out dangling memberships where the user was deleted
         const validMemberships = memberships.filter(m => m.user_id && m.user_id._id);
@@ -42,7 +37,7 @@ router.get("/leaderboard", authenticateCookie, async (req, res) => {
         const userIds = validMemberships.map(m => m.user_id._id);
 
         // Fetch MemberProfiles for avatars and profile IDs
-        const profiles = await MemberProfile.find({ user_id: { $in: userIds } }, '_id user_id profile_image_url company_name');
+        const profiles = await MemberProfile.find({ user_id: { $in: userIds } }, '_id user_id profile_image_url company_name').lean();
         const profileMap = {};
         profiles.forEach(p => {
             profileMap[p.user_id.toString()] = {
@@ -53,7 +48,7 @@ router.get("/leaderboard", authenticateCookie, async (req, res) => {
         });
 
         // Fetch historically earned badges
-        const historicalBadges = await EarnedBadge.find({ user_id: { $in: userIds }, chapter_id: chapterId });
+        const historicalBadges = await EarnedBadge.find({ user_id: { $in: userIds }, chapter_id: chapterId }).lean();
         const badgesMap = {};
         historicalBadges.forEach(b => {
             const uId = b.user_id.toString();
@@ -193,6 +188,7 @@ router.get("/leaderboard", authenticateCookie, async (req, res) => {
             user.rank = index + 1;
         });
 
+        res.set('Cache-Control', 'private, max-age=30');
         res.status(200).json(leaderboard);
     } catch (err) {
         console.error("Gamification Error:", err);
@@ -200,12 +196,9 @@ router.get("/leaderboard", authenticateCookie, async (req, res) => {
     }
 });
 
-router.get("/past-leaders", authenticateCookie, async (req, res) => {
+router.get("/past-leaders", async (req, res) => {
     try {
         const chapterId = req.chapter._id;
-        
-        // Auto-heal: ensure all past completed months have been evaluated and awarded
-        await ensureAllPastMonthlyBadgesAwarded();
 
         // Find all badges for this chapter that are 'month_winner' or 'runner_up'
         const badges = await EarnedBadge.find({ 
@@ -213,11 +206,12 @@ router.get("/past-leaders", authenticateCookie, async (req, res) => {
             badge_type: { $in: ['month_winner', 'runner_up', 'highest_referral', 'highest_tyb', 'highest_m2m', 'full_attendance'] }
         })
         .populate('user_id', 'username')
-        .sort({ year: -1, month: -1, badge_type: 1 }); // m comes before r, so month_winner comes first
+        .sort({ year: -1, month: -1, badge_type: 1 })
+        .lean(); // m comes before r, so month_winner comes first
 
         // Get user profiles for avatars
         const userIds = badges.map(b => b.user_id?._id).filter(id => id);
-        const profiles = await MemberProfile.find({ user_id: { $in: userIds } }, 'user_id profile_image_url company_name');
+        const profiles = await MemberProfile.find({ user_id: { $in: userIds } }, 'user_id profile_image_url company_name').lean();
         
         const profileMap = {};
         profiles.forEach(p => {
@@ -256,6 +250,7 @@ router.get("/past-leaders", authenticateCookie, async (req, res) => {
             });
         });
 
+        res.set('Cache-Control', 'private, max-age=300');
         res.status(200).json(grouped);
 
     } catch (err) {
@@ -264,10 +259,10 @@ router.get("/past-leaders", authenticateCookie, async (req, res) => {
     }
 });
 
-router.get("/my-badges", authenticateCookie, async (req, res) => {
+router.get("/my-badges", async (req, res) => {
     try {
-        const userId = req.user._id;
-        const badges = await EarnedBadge.find({ user_id: userId }).sort({ awarded_at: -1 });
+        const userId = req.userid;
+        const badges = await EarnedBadge.find({ user_id: userId }).sort({ awarded_at: -1 }).lean();
         res.status(200).json(badges);
     } catch (err) {
         console.error("My Badges Error:", err);
@@ -275,10 +270,10 @@ router.get("/my-badges", authenticateCookie, async (req, res) => {
     }
 });
 
-router.get("/user-badges/:id", authenticateCookie, async (req, res) => {
+router.get("/user-badges/:id", async (req, res) => {
     try {
         const userId = req.params.id; // User Object ID
-        const badges = await EarnedBadge.find({ user_id: userId }).sort({ awarded_at: -1 });
+        const badges = await EarnedBadge.find({ user_id: userId }).sort({ awarded_at: -1 }).lean();
         res.status(200).json(badges);
     } catch (err) {
         console.error("User Badges Error:", err);
@@ -286,16 +281,50 @@ router.get("/user-badges/:id", authenticateCookie, async (req, res) => {
     }
 });
 
-router.get("/test-award-badges", async (req, res) => {
+router.get("/test-award-badges", (_req, res) => {
+    res.set("Allow", "POST").status(405).json({
+        error: "Method Not Allowed. Use POST /gamification/test-award-badges."
+    });
+});
+
+router.post("/test-award-badges", requireAdmin, async (req, res) => {
     try {
-        const { year, month, force } = req.query;
+        const rawYear = req.body?.year ?? req.query?.year;
+        const rawMonth = req.body?.month ?? req.query?.month;
+        const rawForce = req.body?.force ?? req.query?.force;
+
+        const hasYear = rawYear !== undefined && rawYear !== null && String(rawYear).trim() !== "";
+        const hasMonth = rawMonth !== undefined && rawMonth !== null && String(rawMonth).trim() !== "";
+
+        if (hasYear !== hasMonth) {
+            return res.status(400).json({ error: "Both year and month must be provided together." });
+        }
+
+        const isForce = rawForce === true || rawForce === "true";
         let result;
-        const isForce = force === 'true' || force === true;
-        if (year && month) {
-            result = await calculateAndAwardMonthlyBadges(Number(year), Number(month), false, isForce);
+
+        if (hasYear && hasMonth) {
+            const yearStr = String(rawYear).trim();
+            const monthStr = String(rawMonth).trim();
+            if (!/^\d+$/.test(yearStr) || !/^\d+$/.test(monthStr)) {
+                return res.status(400).json({ error: "year and month must be valid integers." });
+            }
+
+            const parsedYear = Number(yearStr);
+            const parsedMonth = Number(monthStr);
+
+            if (!Number.isInteger(parsedYear) || parsedYear < 2020 || parsedYear > 2100) {
+                return res.status(400).json({ error: "year must be an integer between 2020 and 2100." });
+            }
+            if (!Number.isInteger(parsedMonth) || parsedMonth < 1 || parsedMonth > 12) {
+                return res.status(400).json({ error: "month must be an integer between 1 and 12." });
+            }
+
+            result = await calculateAndAwardMonthlyBadges(parsedYear, parsedMonth, false, isForce);
         } else {
             result = await ensureAllPastMonthlyBadgesAwarded(isForce);
         }
+
         res.status(200).json({ 
             message: "Badges calculation completed successfully!", 
             data: result 

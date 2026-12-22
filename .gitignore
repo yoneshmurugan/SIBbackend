@@ -5,8 +5,11 @@ yarn.lock
 
 # Env and secrets
 .env
+.env.*
+!.env.example
 .env.*.local
 *.env.local
+*-firebase-adminsdk-*.json
 
 # Logs and diagnostics
 logs/

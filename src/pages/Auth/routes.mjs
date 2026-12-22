@@ -283,7 +283,6 @@ router.get("/getuser", authenticateCookie, async (req, res) => {
 });
 
 import multer from 'multer'
-import sharp from "sharp";
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -299,6 +298,7 @@ const upload = multer({
 router.post('/upload/photo', upload.single('photo'), async (req, res) => {
   try {
     if (!req.file) throw new Error('No file uploaded');
+    const { default: sharp } = await import('sharp');
     const processedBuffer = await sharp(req.file.buffer)
       .resize({ width: 800, withoutEnlargement: true })
       .jpeg({ quality: 75 })

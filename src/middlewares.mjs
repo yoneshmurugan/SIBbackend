@@ -3,48 +3,137 @@ import mongoose from 'mongoose';
 import { validationResult } from 'express-validator';
 import { Chapter, Membership, Referral, MemberProfile, User, Vertical } from "./schemas.mjs";
 
-export const authenticateCookie = async (req, res, next) => {
-  // --- 🚨 TRAP 3 (Placed at the very start) ---
-  console.log("🚨 TRAP 3: Incoming request to ->", req.originalUrl);
-  console.log("🚨 TRAP 3: Authorization Header received ->", req.headers.authorization);
-  // --------------------------------------------
+const AUTH_CACHE_TTL_MS = 60_000;
+const AUTH_CACHE_MAX_SIZE = 500;
+const authCache = new Map();
 
-  let sessionCookie = req.cookies.session;
-  
-  if (!sessionCookie && req.headers.authorization && req.headers.authorization.startsWith('Bearer ')) {
-    sessionCookie = req.headers.authorization.split('Bearer ')[1];
+const getCachedAuth = (uid) => {
+  const entry = authCache.get(uid);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    authCache.delete(uid);
+    return null;
   }
-  
-  sessionCookie = sessionCookie || "";
-  
+  authCache.delete(uid);
+  authCache.set(uid, entry);
+  return entry;
+};
+
+const setCachedAuth = (uid, value) => {
+  const now = Date.now();
+  if (authCache.has(uid)) {
+    authCache.delete(uid);
+  } else if (authCache.size >= AUTH_CACHE_MAX_SIZE) {
+    for (const [key, entry] of authCache) {
+      if (now > entry.expiresAt) {
+        authCache.delete(key);
+      }
+    }
+    if (authCache.size >= AUTH_CACHE_MAX_SIZE) {
+      const oldestKey = authCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        authCache.delete(oldestKey);
+      }
+    }
+  }
+  authCache.set(uid, { ...value, expiresAt: now + AUTH_CACHE_TTL_MS });
+};
+
+const OBJECT_ID_HEX_REGEX = /^[a-fA-F0-9]{24}$/;
+
+export const authenticateCookie = async (req, res, next) => {
+  let sessionCookie = req.cookies?.session;
+
+  if (!sessionCookie && req.headers?.authorization?.startsWith('Bearer ')) {
+    sessionCookie = req.headers.authorization.split('Bearer ')[1]?.trim();
+  }
+
+  if (typeof sessionCookie === 'string') {
+    sessionCookie = sessionCookie.trim();
+  }
+
+  if (!sessionCookie) {
+    return res.status(401).json({ message: "Unauthorized", error: "Authentication required" });
+  }
+
+  let decodedClaims;
   try {
-    const decodedClaims = await admin.auth().verifySessionCookie(sessionCookie, true);
+    decodedClaims = await admin.auth().verifySessionCookie(sessionCookie, false);
+  } catch (err) {
+    const errorMsg = process.env.NODE_ENV === 'production'
+      ? "Invalid or expired session"
+      : (err.message || err);
+    return res.status(401).json({ message: "Unauthorized", error: errorMsg });
+  }
+
+  try {
     req.user = decodedClaims;
     req.uid = decodedClaims.uid;
     if (!req.uid) {
       return res.status(400).json({ error: "Missing user id." });
     }
 
-    const userObj = await User.findOne({ user_id: req.uid }).select('_id');
+    const cached = getCachedAuth(req.uid);
+    if (cached) {
+      if (!cached.statusOk) {
+        return res.status(403).json({ error: cached.error || "Account or membership is inactive." });
+      }
+      req.userid = cached.userid;
+      req.memberid = cached.memberid;
+      req.chapter = cached.chapter ? { ...cached.chapter } : cached.chapter;
+      return next();
+    }
+
+    const userObj = await User.findOne({ user_id: req.uid }).select('_id status').lean();
     if (!userObj) {
       return res.status(404).json({ error: "User not found with UID" });
     }
+    if (userObj.status === false) {
+      setCachedAuth(req.uid, {
+        userid: userObj._id,
+        memberid: null,
+        chapter: null,
+        statusOk: false,
+        error: "Account is inactive."
+      });
+      return res.status(403).json({ error: "Account is inactive." });
+    }
     req.userid = userObj._id;
 
-    const membership = await Membership.findOne({ user_id: userObj._id }).select('_id chapter_id');
+    const membership = await Membership.findOne({ user_id: userObj._id }).select('_id chapter_id membership_status').lean();
     if (!membership || !membership.chapter_id) {
       return res.status(404).json({ error: "Membership or chapter not found." });
     }
+    if (membership.membership_status === false) {
+      setCachedAuth(req.uid, {
+        userid: userObj._id,
+        memberid: membership._id,
+        chapter: null,
+        statusOk: false,
+        error: "Membership is inactive."
+      });
+      return res.status(403).json({ error: "Membership is inactive." });
+    }
     req.memberid = membership._id;
 
-    const chapter = await Chapter.findById(membership.chapter_id);
+    const chapter = await Chapter.findById(membership.chapter_id).lean();
     if (!chapter) {
       return res.status(404).json({ error: "Chapter not found." });
     }
-    req.chapter = chapter;
+    req.chapter = { ...chapter };
+
+    setCachedAuth(req.uid, {
+      userid: userObj._id,
+      memberid: membership._id,
+      chapter,
+      statusOk: true
+    });
     next();
   } catch (err) {
-    res.status(401).json({ message: "Unauthorized", error: err.message || err });
+    const errorMsg = process.env.NODE_ENV === 'production'
+      ? "Internal Server Error"
+      : (err.message || err);
+    return res.status(500).json({ error: errorMsg });
   }
 };
 
@@ -58,6 +147,10 @@ export const requireAdmin = async (req, res, next) => {
         sessionCookie = req.headers.authorization.split('Bearer ')[1]?.trim();
       }
 
+      if (typeof sessionCookie === 'string') {
+        sessionCookie = sessionCookie.trim();
+      }
+
       if (!sessionCookie) {
         return res.status(401).json({ message: "Unauthorized", error: "Authentication required" });
       }
@@ -68,7 +161,10 @@ export const requireAdmin = async (req, res, next) => {
         req.uid = decodedClaims.uid;
         uid = decodedClaims.uid;
       } catch (err) {
-        return res.status(401).json({ message: "Unauthorized", error: err.message || "Invalid or expired session" });
+        const errorMsg = process.env.NODE_ENV === 'production'
+          ? "Invalid or expired session"
+          : (err.message || "Invalid or expired session");
+        return res.status(401).json({ message: "Unauthorized", error: errorMsg });
       }
     }
 
@@ -94,7 +190,7 @@ export const requireAdmin = async (req, res, next) => {
 export function handleValidationErrors(req, res, next) {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
-    return res.status(201).json({ errors: errors.array() });
+    return res.status(400).json({ errors: errors.array() });
   }
   next();
 }
@@ -299,8 +395,8 @@ export const mapverticalIds = async (req, res, next) => {
     const namesToLookup = [];
 
     for (const item of vertical_ids) {
-      if (mongoose.Types.ObjectId.isValid(item)) {
-        objectIds.push(new mongoose.Types.ObjectId.createFromHexString(item));
+      if (typeof item === 'string' && OBJECT_ID_HEX_REGEX.test(item)) {
+        objectIds.push(mongoose.Types.ObjectId.createFromHexString(item));
       } else if (typeof item === 'string' && item.trim()) {
         namesToLookup.push(item.trim());
       }

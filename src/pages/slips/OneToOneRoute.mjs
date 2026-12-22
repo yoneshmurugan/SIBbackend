@@ -3,7 +3,6 @@ import mongoose from 'mongoose';
 import { OneToOneMeeting, Membership, Gallery } from '../../schemas.mjs';
 import { idValidation, createOneToOneMeetingValidation, updateOneToOneMeetingValidation, updateBulkM2MStatusValidation } from '../../validators.mjs';
 import { mapNamesToIds, handleValidationErrors } from '../../middlewares.mjs'
-import fetch from 'node-fetch';
 
 const router = express.Router();
 
@@ -14,7 +13,6 @@ router.post(
   mapNamesToIds,
   async (req, res) => {
     try {
-      console.log(req.body)
       req.body.member1_id = req.userid;
 
       if (!req.body.member1_id || !req.body.member2_id || !req.body.chapter_id || !req.body.created_by) {

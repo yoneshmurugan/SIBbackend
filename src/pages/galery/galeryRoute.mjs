@@ -7,6 +7,7 @@ const router = express.Router();
 router.get('/all', async (req, res) => {
     try {
         const galleries = await Gallery.find();
+        res.set('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
         res.json(galleries);
     } catch (err) {
         res.status(500).json({ error: err.message });

@@ -1,4 +1,23 @@
-export const getWelcomeEmailTemplate = (email, password) => `
+const escapeHtml = (value = "") =>
+  String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
+const sanitizeHttpUrl = (url = "") => {
+  const trimmed = String(url ?? "").trim();
+  if (/^https?:\/\//i.test(trimmed)) {
+    return escapeHtml(trimmed);
+  }
+  return "";
+};
+
+export const getWelcomeEmailTemplate = (email, password) => {
+  const safeEmail = escapeHtml(email);
+  const safePassword = escapeHtml(password);
+  return `
 <!DOCTYPE html>
 <html>
 <head>
@@ -30,10 +49,10 @@ export const getWelcomeEmailTemplate = (email, password) => `
                             <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 24px; margin-bottom: 24px;">
                                 <h3 style="margin: 0 0 16px; font-size: 14px; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 0.05em;">Your Login Credentials</h3>
                                 <p style="margin: 0 0 12px; font-size: 16px; color: #1e293b;">
-                                    <strong>Username:</strong> <span style="color: #059669;">${email}</span>
+                                    <strong>Username:</strong> <span style="color: #059669;">${safeEmail}</span>
                                 </p>
                                 <p style="margin: 0; font-size: 16px; color: #1e293b;">
-                                    <strong>Password:</strong> <span style="color: #059669;">${password}</span>
+                                    <strong>Password:</strong> <span style="color: #059669;">${safePassword}</span>
                                 </p>
                             </div>
 
@@ -78,8 +97,11 @@ export const getWelcomeEmailTemplate = (email, password) => `
 </body>
 </html>
 `;
+};
 
-export const getPasswordResetTemplate = (resetLink) => `
+export const getPasswordResetTemplate = (resetLink) => {
+  const safeResetLink = sanitizeHttpUrl(resetLink) || "#";
+  return `
 <!DOCTYPE html>
 <html>
 <head>
@@ -111,7 +133,7 @@ export const getPasswordResetTemplate = (resetLink) => `
                             <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="margin-bottom: 32px; margin-top: 16px;">
                                 <tr>
                                     <td align="center">
-                                        <a href="${resetLink}" style="display: inline-block; background-color: #059669; color: #ffffff; font-size: 16px; font-weight: 600; text-decoration: none; padding: 14px 32px; border-radius: 6px;">Reset My Password</a>
+                                        <a href="${safeResetLink}" style="display: inline-block; background-color: #059669; color: #ffffff; font-size: 16px; font-weight: 600; text-decoration: none; padding: 14px 32px; border-radius: 6px;">Reset My Password</a>
                                     </td>
                                 </tr>
                             </table>
@@ -140,10 +162,12 @@ export const getPasswordResetTemplate = (resetLink) => `
 </body>
 </html>
 `;
+};
 
 export const getAnnouncementTemplate = (header, content) => {
-    // Convert plain text line breaks into HTML breaks
-    const htmlContent = content.replace(/\n/g, '<br/>');
+    const safeHeader = escapeHtml(header);
+    // Escape HTML first, then convert plain text line breaks into HTML breaks
+    const safeHtmlContent = escapeHtml(content).replace(/\r?\n/g, '<br/>');
 
     return `
 <!DOCTYPE html>
@@ -151,7 +175,7 @@ export const getAnnouncementTemplate = (header, content) => {
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>\${header}</title>
+    <title>${safeHeader}</title>
 </head>
 <body style="margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f3f4f6; color: #111827;">
     <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="background-color: #f3f4f6; padding: 40px 16px;">
@@ -161,7 +185,7 @@ export const getAnnouncementTemplate = (header, content) => {
                     <!-- Brand Header with Official Logo -->
                     <tr>
                         <td style="background-color: #ffffff; padding: 32px 32px 24px; border-bottom: 1px solid #f3f4f6; text-align: center;">
-                            <img src="https://senguntharinbusiness.in/logo.webp" alt="SIB Logo" width="68" height="68" style="height: 68px; width: 68px; display: block; margin: 0 auto; object-fit: contain;">
+                            <img src="https://www.senguntharinbusiness.in/assets/logo.webp" alt="SIB Logo" width="68" height="68" style="height: 68px; width: 68px; display: block; margin: 0 auto; object-fit: contain;">
                             <div style="margin-top: 10px; font-size: 13px; font-weight: 800; color: #b45309; text-transform: uppercase; letter-spacing: 2px;">Sengunthar In Business</div>
                             <div style="font-size: 11px; font-weight: 600; color: #9ca3af; text-transform: uppercase; letter-spacing: 1px; margin-top: 3px;">Official Chapter Broadcast</div>
                         </td>
@@ -172,12 +196,12 @@ export const getAnnouncementTemplate = (header, content) => {
                         <td style="padding: 32px;">
                             <div style="margin-bottom: 20px;">
                                 <h1 style="margin: 0; font-size: 20px; font-weight: 800; color: #111827; text-align: left; border-left: 4px solid #f59e0b; padding-left: 14px; line-height: 1.4;">
-                                    \${header}
+                                    ${safeHeader}
                                 </h1>
                             </div>
                             
                             <div style="font-size: 15px; line-height: 1.7; color: #374151; text-align: left; background-color: #fafaf9; border: 1px solid #f0f0ef; border-radius: 12px; padding: 20px; white-space: pre-wrap;">
-                                \${htmlContent}
+                                ${safeHtmlContent}
                             </div>
 
                             <div style="margin-top: 24px; text-align: center;">
@@ -195,7 +219,7 @@ export const getAnnouncementTemplate = (header, content) => {
                                 Questions or support? Contact us at <a href="mailto:sibconnect2025@gmail.com" style="color: #b45309; font-weight: 600; text-decoration: none;">sibconnect2025@gmail.com</a>
                             </p>
                             <p style="margin: 0; font-size: 11px; color: #9ca3af;">
-                                &copy; \${new Date().getFullYear()} Sengunthar In Business. All rights reserved.
+                                &copy; ${new Date().getFullYear()} Sengunthar In Business. All rights reserved.
                             </p>
                         </td>
                     </tr>
@@ -207,14 +231,6 @@ export const getAnnouncementTemplate = (header, content) => {
 </html>
 `;
 };
-
-const escapeHtml = (value = "") =>
-  String(value)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
 
 export const getContactAutoReplyTemplate = ({
   name = "",
@@ -409,6 +425,7 @@ export const getEmailUpdatedResetTemplate = ({
   const safeUsername = escapeHtml(cleanUsername);
   const safeNewEmail = escapeHtml(cleanNewEmail);
   const safeResetLink = escapeHtml(cleanResetLink);
+  const safeResetHref = sanitizeHttpUrl(cleanResetLink) || "#";
 
   const subject = "Your SIB Portal Login Email Has Been Updated";
 
@@ -484,7 +501,7 @@ export const getEmailUpdatedResetTemplate = ({
               <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="margin-bottom: 24px;">
                 <tr>
                   <td align="center">
-                    <a href="${safeResetLink}" style="display: inline-block; background-color: #059669; color: #ffffff; font-size: 15px; font-weight: 700; text-decoration: none; padding: 14px 32px; border-radius: 8px;">
+                    <a href="${safeResetHref}" style="display: inline-block; background-color: #059669; color: #ffffff; font-size: 15px; font-weight: 700; text-decoration: none; padding: 14px 32px; border-radius: 8px;">
                       Set / Reset Password
                     </a>
                   </td>
@@ -496,7 +513,7 @@ export const getEmailUpdatedResetTemplate = ({
                   If the button above does not work, copy and paste this link into your browser:
                 </p>
                 <p style="margin: 0; font-size: 12px; color: #059669; word-break: break-all;">
-                  <a href="${safeResetLink}" style="color: #059669; text-decoration: underline;">${safeResetLink}</a>
+                  <a href="${safeResetHref}" style="color: #059669; text-decoration: underline;">${safeResetLink}</a>
                 </p>
               </div>
 

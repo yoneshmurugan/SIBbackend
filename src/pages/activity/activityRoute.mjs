@@ -489,6 +489,158 @@ router.get('/getactivity-details', async (req, res) => {
     }
 });
 
+const toSafeNumber = (val) => {
+    if (val === undefined || val === null) return 0;
+    if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+    if (typeof val === 'object' && val.$numberDecimal !== undefined) {
+        const parsed = parseFloat(val.$numberDecimal);
+        return Number.isFinite(parsed) ? parsed : 0;
+    }
+    const parsed = parseFloat(val.toString());
+    return Number.isFinite(parsed) ? parsed : 0;
+};
+
+const toCountMap = (arr) => {
+    const map = new Map();
+    for (const item of arr) {
+        if (item?._id) {
+            map.set(item._id.toString(), Number(item.count) || 0);
+        }
+    }
+    return map;
+};
+
+const toTyftbMap = (arr) => {
+    const map = new Map();
+    for (const item of arr) {
+        if (item?._id) {
+            map.set(item._id.toString(), {
+                count: Number(item.count) || 0,
+                total: toSafeNumber(item.total)
+            });
+        }
+    }
+    return map;
+};
+
+async function aggregateChapterUserActivity(allMemberships, { dateFilter = null, onlyPending = false } = {}) {
+    const validMemberships = allMemberships.filter(mem => mem.user_id && mem.user_id._id);
+    if (validMemberships.length === 0) {
+        return [];
+    }
+
+    const userIds = validMemberships.map(mem => mem.user_id._id);
+    const hasDate = dateFilter && Object.keys(dateFilter).length > 0;
+
+    const buildMatch = (baseMatch, dateField = 'createdAt') => {
+        const match = { ...baseMatch };
+        if (onlyPending) match.status = false;
+        if (hasDate) match[dateField] = dateFilter;
+        return match;
+    };
+
+    const amountConvertExpr = {
+        $convert: { input: '$business_amount', to: 'double', onError: 0, onNull: 0 }
+    };
+
+    const [
+        referralsGivenAgg,
+        referralsReceivedAgg,
+        tyftbGivenAgg,
+        tyftbReceivedAgg,
+        m2mAgg,
+        visitorsAgg
+    ] = await Promise.all([
+        Referral.aggregate([
+            { $match: buildMatch({ referrer_id: { $in: userIds } }) },
+            { $group: { _id: '$referrer_id', count: { $sum: 1 } } }
+        ]),
+        Referral.aggregate([
+            { $match: buildMatch({ referee_id: { $in: userIds } }) },
+            { $group: { _id: '$referee_id', count: { $sum: 1 } } }
+        ]),
+        TYFTB.aggregate([
+            { $match: buildMatch({ payer_id: { $in: userIds } }) },
+            { $group: { _id: '$payer_id', count: { $sum: 1 }, total: { $sum: amountConvertExpr } } }
+        ]),
+        TYFTB.aggregate([
+            { $match: buildMatch({ receiver_id: { $in: userIds } }) },
+            { $group: { _id: '$receiver_id', count: { $sum: 1 }, total: { $sum: amountConvertExpr } } }
+        ]),
+        OneToOneMeeting.aggregate([
+            {
+                $match: buildMatch(
+                    {
+                        $or: [
+                            { member1_id: { $in: userIds } },
+                            { member2_id: { $in: userIds } }
+                        ]
+                    },
+                    'meeting_date'
+                )
+            },
+            { $project: { members: { $setUnion: [['$member1_id'], ['$member2_id']] } } },
+            { $unwind: '$members' },
+            { $match: { members: { $in: userIds } } },
+            { $group: { _id: '$members', count: { $sum: 1 } } }
+        ]),
+        Visitor.aggregate([
+            { $match: buildMatch({ inviting_member_id: { $in: userIds } }) },
+            { $group: { _id: '$inviting_member_id', count: { $sum: 1 } } }
+        ])
+    ]);
+
+    const refGivenMap = toCountMap(referralsGivenAgg);
+    const refReceivedMap = toCountMap(referralsReceivedAgg);
+    const tyftbGivenMap = toTyftbMap(tyftbGivenAgg);
+    const tyftbReceivedMap = toTyftbMap(tyftbReceivedAgg);
+    const m2mMap = toCountMap(m2mAgg);
+    const visitorMap = toCountMap(visitorsAgg);
+
+    const filtered = validMemberships.map((mem) => {
+        const user = mem.user_id;
+        const uid = user._id.toString();
+        const tyftbGivenInfo = tyftbGivenMap.get(uid);
+        const tyftbReceivedInfo = tyftbReceivedMap.get(uid);
+
+        return {
+            id: uid,
+            rank: 0,
+            name: user.username || "Unknown",
+            referralsGiven: refGivenMap.get(uid) || 0,
+            referralsReceived: refReceivedMap.get(uid) || 0,
+            tyftbGiven: tyftbGivenInfo?.count || 0,
+            tyftbReceived: tyftbReceivedInfo?.count || 0,
+            businessMade: tyftbReceivedInfo?.total || 0,
+            businessGiven: tyftbGivenInfo?.total || 0,
+            mToM: m2mMap.get(uid) || 0,
+            visitorsBrought: visitorMap.get(uid) || 0
+        };
+    });
+
+    filtered.sort((a, b) => {
+        if (b.businessGiven !== a.businessGiven) {
+            return b.businessGiven - a.businessGiven;
+        }
+        if (b.businessMade !== a.businessMade) {
+            return b.businessMade - a.businessMade;
+        }
+        if (b.referralsGiven !== a.referralsGiven) {
+            return b.referralsGiven - a.referralsGiven;
+        }
+        if (b.tyftbGiven !== a.tyftbGiven) {
+            return b.tyftbGiven - a.tyftbGiven;
+        }
+        return b.mToM - a.mToM;
+    });
+
+    filtered.forEach((item, idx) => {
+        item.rank = idx + 1;
+    });
+
+    return filtered;
+}
+
 router.get('/getactivityofusers', async (req, res) => {
     try {
         const chapterId = req.query.chapterid || req.chapter._id;
@@ -514,115 +666,15 @@ router.get('/getactivityofusers', async (req, res) => {
         const allMemberships = await Membership.find({
             chapter_id: chapterId,
             membership_status: true
-        }).populate('user_id', 'username email _id');
+        }).populate('user_id', 'username email _id').lean();
 
         if (!allMemberships || allMemberships.length === 0) {
             return res.status(200).json([]);
         }
 
-        const results = await Promise.all(
-            allMemberships.map(async (mem) => {
-                const user = mem.user_id;
-                if (!user || !user._id) return null;
-
-                try {
-                    // Build filters with date
-                    const referralGivenFilter = { referrer_id: user._id };
-                    const referralReceivedFilter = { referee_id: user._id };
-                    const tyftbGivenFilter = { payer_id: user._id };
-                    const tyftbReceivedFilter = { receiver_id: user._id };
-                    const m2mFilter = {
-                        $or: [
-                            { member1_id: user._id },
-                            { member2_id: user._id }
-                        ]
-                    };
-                    const visitorFilter = { inviting_member_id: user._id };
-
-                    if (fromdate || todate) {
-                        referralGivenFilter.createdAt = dateFilterCreatedAt;
-                        referralReceivedFilter.createdAt = dateFilterCreatedAt;
-                        tyftbGivenFilter.createdAt = dateFilterCreatedAt;
-                        tyftbReceivedFilter.createdAt = dateFilterCreatedAt;
-                        m2mFilter.meeting_date = dateFilterCreatedAt;
-                        visitorFilter.createdAt = dateFilterCreatedAt;
-                    }
-
-                    const [
-                        referralsGiven,
-                        referralsReceived,
-                        tyftbGiven,
-                        tyftbReceived,
-                        m2mCount,
-                        visitorsBrought
-                    ] = await Promise.all([
-                        Referral.countDocuments(referralGivenFilter),
-                        Referral.countDocuments(referralReceivedFilter),
-                        TYFTB.countDocuments(tyftbGivenFilter),
-                        TYFTB.countDocuments(tyftbReceivedFilter),
-                        OneToOneMeeting.countDocuments(m2mFilter),
-                        Visitor.countDocuments(visitorFilter)
-                    ]);
-
-                    const [givenAgg, receivedAgg] = await Promise.all([
-                        TYFTB.aggregate([
-                            { $match: tyftbGivenFilter },
-                            { $group: { _id: null, total: { $sum: '$business_amount' } } }
-                        ]),
-                        TYFTB.aggregate([
-                            { $match: tyftbReceivedFilter },
-                            { $group: { _id: null, total: { $sum: '$business_amount' } } }
-                        ])
-                    ]);
-
-                    const businessGiven = givenAgg[0]?.total || 0;
-                    const businessReceived = receivedAgg[0]?.total || 0;
-                    const businessMade = (businessReceived) || 0;
-
-                    return {
-                        id: user._id.toString(),
-                        rank: 0,
-                        name: user.username || "Unknown",
-                        referralsGiven: Number(referralsGiven) || 0,
-                        referralsReceived: Number(referralsReceived) || 0,
-                        tyftbGiven: Number(tyftbGiven) || 0,
-                        tyftbReceived: Number(tyftbReceived) || 0,
-                        businessMade: Number(businessGiven) || 0,
-                        businessGiven: Number(businessMade) || 0,
-                        mToM: Number(m2mCount) || 0,
-                        visitorsBrought: Number(visitorsBrought) || 0
-                    };
-                } catch (err) {
-                    console.error(`Error processing user ${user._id}:`, err);
-                    return null;
-                }
-            })
-        );
-
-        const filtered = results.filter(item => item !== null);
-
-        if (filtered.length === 0) {
-            return res.status(200).json([]);
-        }
-
-        filtered.sort((a, b) => {
-            if (b.businessGiven !== a.businessGiven) {
-                return b.businessGiven - a.businessGiven;
-            }
-            if (b.businessMade !== a.businessMade) {
-                return b.businessMade - a.businessMade;
-            }
-            if (b.referralsGiven !== a.referralsGiven) {
-                return b.referralsGiven - a.referralsGiven;
-            }
-            if (b.tyftbGiven !== a.tyftbGiven) {
-                return b.tyftbGiven - a.tyftbGiven;
-            }
-            return b.mToM - a.mToM;
-        });
-
-        filtered.forEach((item, idx) => {
-            item.rank = idx + 1;
+        const filtered = await aggregateChapterUserActivity(allMemberships, {
+            dateFilter: (fromdate || todate) ? dateFilterCreatedAt : null,
+            onlyPending: false
         });
 
         return res.status(200).json(filtered);
@@ -641,98 +693,14 @@ router.get('/getactivityofusersfalse', async (req, res) => {
         const allMemberships = await Membership.find({
             chapter_id: req.chapter._id,
             membership_status: true
-        }).populate('user_id', 'username email _id');
+        }).populate('user_id', 'username email _id').lean();
 
         if (!allMemberships || allMemberships.length === 0) {
             return res.status(200).json([]);
         }
 
-        const results = await Promise.all(
-            allMemberships.map(async (mem) => {
-                const user = mem.user_id;
-                if (!user || !user._id) return null;
-
-                try {
-                    const [
-                        referralsGiven,
-                        referralsReceived,
-                        tyftbGiven,
-                        tyftbReceived,
-                        m2mCount,
-                        visitorsBrought
-                    ] = await Promise.all([
-                        Referral.countDocuments({ referrer_id: user._id, status: false }),
-                        Referral.countDocuments({ referee_id: user._id, status: false }),
-                        TYFTB.countDocuments({ payer_id: user._id, status: false }),
-                        TYFTB.countDocuments({ receiver_id: user._id, status: false }),
-                        OneToOneMeeting.countDocuments({
-                            $or: [
-                                { member1_id: user._id },
-                                { member2_id: user._id }
-                            ], status: false
-                        }),
-                        Visitor.countDocuments({ inviting_member_id: user._id, status: false })
-                    ]);
-
-                    const [givenAgg, receivedAgg] = await Promise.all([
-                        TYFTB.aggregate([
-                            { $match: { payer_id: user._id, status: false } },
-                            { $group: { _id: null, total: { $sum: '$business_amount' } } }
-                        ]),
-                        TYFTB.aggregate([
-                            { $match: { receiver_id: user._id, status: false } },
-                            { $group: { _id: null, total: { $sum: '$business_amount' } } }
-                        ])
-                    ]);
-
-                    const businessGiven = givenAgg[0]?.total || 0;
-                    const businessReceived = receivedAgg[0]?.total || 0;
-                    const businessMade = (businessReceived) || 0;
-
-                    return {
-                        id: user._id.toString(),
-                        rank: 0,
-                        name: user.username || "Unknown",
-                        referralsGiven: Number(referralsGiven) || 0,
-                        referralsReceived: Number(referralsReceived) || 0,
-                        tyftbGiven: Number(tyftbGiven) || 0,
-                        tyftbReceived: Number(tyftbReceived) || 0,
-                        businessMade: Number(businessGiven) || 0,
-                        businessGiven: Number(businessMade) || 0,
-                        mToM: Number(m2mCount) || 0,
-                        visitorsBrought: Number(visitorsBrought) || 0
-                    };
-                } catch (err) {
-                    console.error(`Error processing user ${user._id}:`, err);
-                    return null;
-                }
-            })
-        );
-
-        const filtered = results.filter(item => item !== null);
-
-        if (filtered.length === 0) {
-            return res.status(200).json([]);
-        }
-
-        filtered.sort((a, b) => {
-            if (b.businessGiven !== a.businessGiven) {
-                return b.businessGiven - a.businessGiven;
-            }
-            if (b.businessMade !== a.businessMade) {
-                return b.businessMade - a.businessMade;
-            }
-            if (b.referralsGiven !== a.referralsGiven) {
-                return b.referralsGiven - a.referralsGiven;
-            }
-            if (b.tyftbGiven !== a.tyftbGiven) {
-                return b.tyftbGiven - a.tyftbGiven;
-            }
-            return b.mToM - a.mToM;
-        });
-
-        filtered.forEach((item, idx) => {
-            item.rank = idx + 1;
+        const filtered = await aggregateChapterUserActivity(allMemberships, {
+            onlyPending: true
         });
 
         return res.status(200).json(filtered);

@@ -1,6 +1,8 @@
 import admin from "../pages/Auth/firebase.mjs";
 import { User } from "../schemas.mjs";
 
+const OBJECT_ID_HEX_REGEX = /^[a-fA-F0-9]{24}$/;
+
 /**
  * Sends a push notification to multiple users.
  * @param {Array<String|ObjectId>} receiverIds - Array of user ObjectIds or user_ids
@@ -12,25 +14,46 @@ export const sendPushNotification = async (receiverIds, title, body, data = {}) 
     try {
         if (!receiverIds || receiverIds.length === 0) return;
 
-        // Fetch users to get their FCM tokens (supports both ObjectId and user_id UID)
-        const users = await User.find({
-            $or: [
-                { _id: { $in: receiverIds } },
-                { user_id: { $in: receiverIds } }
-            ]
-        });
-        
-        let allTokens = [];
-        let tokenToUserIdMap = {};
+        // Partition receiverIds into valid 24-hex ObjectIds vs Firebase UID strings to avoid CastError
+        const objectIds = [];
+        const uidStrings = [];
 
-        users.forEach(user => {
-            if (user.fcmTokens && user.fcmTokens.length > 0) {
-                user.fcmTokens.forEach(token => {
-                    allTokens.push(token);
-                    tokenToUserIdMap[token] = user._id;
-                });
+        for (const id of receiverIds) {
+            if (id === null || id === undefined) continue;
+            if (typeof id === 'object' && id._bsontype === 'ObjectId') {
+                objectIds.push(id);
+                continue;
             }
-        });
+            const str = String(id).trim();
+            if (!str) continue;
+            if (OBJECT_ID_HEX_REGEX.test(str)) {
+                objectIds.push(str);
+            } else {
+                uidStrings.push(str);
+            }
+        }
+
+        const orConditions = [];
+        if (objectIds.length > 0) orConditions.push({ _id: { $in: objectIds } });
+        if (uidStrings.length > 0) orConditions.push({ user_id: { $in: uidStrings } });
+        if (orConditions.length === 0) return;
+
+        const idQuery = orConditions.length === 1 ? orConditions[0] : { $or: orConditions };
+        const users = await User.find({ ...idQuery, status: { $ne: false } })
+            .select('_id fcmTokens')
+            .lean();
+
+        const tokenSet = new Set();
+        for (const user of users) {
+            if (Array.isArray(user.fcmTokens) && user.fcmTokens.length > 0) {
+                for (const token of user.fcmTokens) {
+                    if (typeof token === 'string' && token.trim()) {
+                        tokenSet.add(token);
+                    }
+                }
+            }
+        }
+        const allTokens = Array.from(tokenSet);
 
         if (allTokens.length === 0) return;
 
@@ -103,17 +126,12 @@ export const sendPushNotification = async (receiverIds, title, body, data = {}) 
             }
         }
 
-        // Cleanup invalid tokens from database
+        // Cleanup invalid tokens from database in a single updateMany query
         if (invalidTokens.length > 0) {
-            for (const user of users) {
-                const userTokensToRemove = invalidTokens.filter(t => user.fcmTokens.includes(t));
-                if (userTokensToRemove.length > 0) {
-                    await User.updateOne(
-                        { _id: user._id },
-                        { $pull: { fcmTokens: { $in: userTokensToRemove } } }
-                    );
-                }
-            }
+            await User.updateMany(
+                { fcmTokens: { $in: invalidTokens } },
+                { $pull: { fcmTokens: { $in: invalidTokens } } }
+            );
         }
     } catch (error) {
         console.error("Error sending push notification:", error);

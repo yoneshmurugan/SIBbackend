@@ -3,7 +3,18 @@ import { getContactAutoReplyTemplate } from '../Auth/emailTemplates.mjs';
 import express from 'express';
 import { MemberProfile, Vertical, Chapter, Region, Referral, Membership, TYFTB, Meeting, Event, OneToOneMeeting, Inquiry } from '../../schemas.mjs';
 import mongoose from 'mongoose';
-import { autoUpdateMeetingStatuses } from '../../utils/meetingStatusHelper.mjs';
+import { getMeetingTimeBounds } from '../../utils/meetingStatusHelper.mjs';
+
+function computeEffectiveMeetingStatus(meeting, now = new Date()) {
+  if (!meeting || (meeting.meeting_status !== 'upcoming' && meeting.meeting_status !== 'inprogress')) {
+    return meeting?.meeting_status;
+  }
+  const bounds = getMeetingTimeBounds(meeting);
+  if (!bounds) return meeting.meeting_status;
+  if (now >= bounds.endTime) return 'completed';
+  if (now >= bounds.startTime && now < bounds.endTime) return 'inprogress';
+  return meeting.meeting_status;
+}
 
 const Public = express.Router();
 
@@ -138,6 +149,7 @@ Public.get('/getallprofiles', async (req, res) => {
 
     const docs = await MemberProfile.aggregate(pipeline);
 
+    res.set('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
     res.status(200).json(docs);
   } catch (err) {
     console.error('Error in /getallprofiles:', err);
@@ -149,6 +161,7 @@ Public.get('/getallverticals', async (req, res) => {
   try {
     const verticals = await Vertical.find().sort({ created_at: -1 }).select("vertical_name");
     const verticalNames = verticals.map(v => v.vertical_name);
+    res.set('Cache-Control', 'public, s-maxage=600, stale-while-revalidate=3600');
     res.status(200).json(verticalNames);
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -159,6 +172,7 @@ Public.get('/getallchapternames', async (req, res) => {
   try {
     const chapters = await Chapter.find().sort({ founded_date: -1 }).select('chapter_name');
     const chapterNames = chapters.map(ch => ch.chapter_name);
+    res.set('Cache-Control', 'public, s-maxage=600, stale-while-revalidate=3600');
     res.status(200).json(chapterNames);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -169,6 +183,7 @@ Public.get('/getallregions', async (req, res) => {
   try {
     const regions = await Region.find().sort({ created_at: -1 }).select('region_name');
     const regionNames = regions.map(r => r.region_name);
+    res.set('Cache-Control', 'public, s-maxage=600, stale-while-revalidate=3600');
     res.status(200).json(regionNames);
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -222,6 +237,7 @@ Public.get('/stats', async (req, res) => {
 
     const totalRevenue = parseInt(results[0]?.totalBusinessAmount ?? 0, 10);
 
+    res.set('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
     res.status(200).json({
       verticalcount,
       referralcount,
@@ -391,7 +407,6 @@ Public.get('/showprofile',
 
 Public.get('/getmeetings',  async (req, res) => {
   try {
-    await autoUpdateMeetingStatuses();
     const docs = await Meeting.aggregate([
       { $sort: { createdAt: -1 } },
       {
@@ -419,7 +434,12 @@ Public.get('/getmeetings',  async (req, res) => {
         }
       }
     ]);
-    res.status(200).json(docs);
+    const now = new Date();
+    const updatedDocs = docs.map(doc => ({
+      ...doc,
+      meeting_status: computeEffectiveMeetingStatus(doc, now)
+    }));
+    res.status(200).json(updatedDocs);
   } catch (err) {
     console.error('Error in /getmeetings:', err);
     res.status(500).json({ error: err.message });
@@ -448,6 +468,7 @@ Public.get('/getallevents', async (_, res) => {
                 }
             }
         ]);
+        res.set('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
         res.status(200).json(docs);
     } catch (err) {
       console.error('Error in /getallevents:', err);
@@ -532,6 +553,7 @@ Public.get('/app-version', (req, res) => {
   const playstoreUrl = process.env.PLAYSTORE_URL || "https://play.google.com/store/apps/details?id=com.senguntharinbusiness";
   const appstoreUrl = process.env.APPSTORE_URL || "https://apps.apple.com/app/sib/id__YOUR_APP_ID__";
   
+  res.set('Cache-Control', 'public, s-maxage=600, stale-while-revalidate=3600');
   res.status(200).json({
     iosMinRequiredBuild,
     iosMinRequiredVersion,
@@ -645,6 +667,7 @@ Public.get('/upcoming-celebrations', async (req, res) => {
 
     events.sort((a, b) => new Date(a.targetDate).getTime() - new Date(b.targetDate).getTime());
 
+    res.set('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
     res.status(200).json(events);
   } catch (err) {
     console.error('Error in /upcoming-celebrations:', err);
