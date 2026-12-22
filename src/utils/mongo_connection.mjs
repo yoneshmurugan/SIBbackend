@@ -21,7 +21,7 @@ async function connectDB() {
   if (!cached.promise) {
     cached.promise = mongoose
       .connect(process.env.MONGODB_URL, {
-        maxPoolSize: 10,
+        maxPoolSize: 3,
         minPoolSize: 0,
         serverSelectionTimeoutMS: 5000,
         autoIndex: process.env.NODE_ENV !== "production",
