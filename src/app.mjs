@@ -9,6 +9,8 @@ import { fileURLToPath } from "url";
 import connectDB from "./utils/mongo_connection.mjs";
 import { authenticateCookie } from "./middlewares.mjs";
 import startCronJobs from "./utils/cronJobs.mjs";
+import { securityHeaders } from "./utils/httpHelpers.mjs";
+import CronRouter from "./pages/cron/cronRoute.mjs";
 
 import authRoutes from "./pages/Auth/routes.mjs";
 import AdminRouter from "./pages/admin/AdminRoute.mjs";
@@ -34,7 +36,7 @@ const app = express();
 app.set("trust proxy", 1);
 app.disable("x-powered-by");
 
-const allowedOrigins = [
+const baseAllowedOrigins = [
   "https://www.senguntharinbusiness.in",
   "https://senguntharinbusiness.in",
   "https://www.senguntharinbusiness.com",
@@ -42,8 +44,15 @@ const allowedOrigins = [
   "https://localhost",
   "http://localhost",
   "capacitor://localhost",
-  "http://localhost:5173",
 ];
+if (process.env.NODE_ENV !== "production") {
+  baseAllowedOrigins.push("http://localhost:5173");
+}
+const envAllowedOrigins = (process.env.ALLOWED_ORIGINS || "")
+  .split(",")
+  .map((o) => o.trim())
+  .filter(Boolean);
+const allowedOrigins = [...new Set([...baseAllowedOrigins, ...envAllowedOrigins])];
 
 const corsOptions = {
   origin: (origin, callback) => {
@@ -62,7 +71,8 @@ const corsOptions = {
 if (process.env.NODE_ENV !== "production") {
   app.use(morgan("dev"));
 }
-app.use(express.json());
+app.use(securityHeaders);
+app.use(express.json({ limit: "2mb" }));
 app.use(cookieParser());
 app.use(cors(corsOptions));
 
@@ -84,6 +94,7 @@ app.use(async (req, res, next) => {
   }
 });
 
+app.use("/cron", CronRouter);
 app.use("/public", Public);
 app.use("/auth", authRoutes);
 app.use("/gallery", Galery);
@@ -91,8 +102,11 @@ app.use("/gallery", Galery);
 app.use(authenticateCookie);
 
 app.get("/authenticate", (req, res) => {
-  const admins = process.env.ADMIN_UIDS ? process.env.ADMIN_UIDS.split(",") : [];
-  const isAdmin = admins.includes(req.uid);
+  const admins = (process.env.ADMIN_UIDS || "")
+    .split(",")
+    .map((id) => id.trim())
+    .filter(Boolean);
+  const isAdmin = admins.includes(String(req.uid || "").trim());
   res.status(200).json({ message: "Authenticated", user: req.user, isAdmin});
 });
 

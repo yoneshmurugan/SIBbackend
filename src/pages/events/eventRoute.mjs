@@ -60,8 +60,8 @@ router.post(
                         }))
                     );
 
-                    // 2. Mobile Push Notifications (FCM + APNs)
-                    sendPushNotification(
+                    // 2. Mobile Push Notifications (FCM + APNs) — await so serverless does not drop
+                    await sendPushNotification(
                         targetUserIds,
                         `New Event: ${saved.event_title}`,
                         `${eventDateStr} at ${saved.event_time || ''} • ${saved.location || req.chapter.chapter_name || 'Chapter Event'}`,

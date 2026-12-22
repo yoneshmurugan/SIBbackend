@@ -4,6 +4,7 @@ import express from 'express';
 import { MemberProfile, Vertical, Chapter, Region, Referral, Membership, TYFTB, Meeting, Event, OneToOneMeeting, Inquiry } from '../../schemas.mjs';
 import mongoose from 'mongoose';
 import { getMeetingTimeBounds } from '../../utils/meetingStatusHelper.mjs';
+import { cleanSearchString, escapeRegex } from '../../utils/httpHelpers.mjs';
 
 function computeEffectiveMeetingStatus(meeting, now = new Date()) {
   if (!meeting || (meeting.meeting_status !== 'upcoming' && meeting.meeting_status !== 'inprogress')) {
@@ -33,8 +34,8 @@ Public.get('/getallprofiles', async (req, res) => {
           as: 'user'
         }
       },
-      { $unwind: { path: '$user', preserveNullAndEmptyArrays: true } },
-      { $match: { 'user.status': { $ne: false } } },
+      { $unwind: { path: '$user', preserveNullAndEmptyArrays: false } },
+      { $match: { 'user.status': true } },
       {
         $lookup: {
           from: 'chapters',
@@ -77,19 +78,23 @@ Public.get('/getallprofiles', async (req, res) => {
     const matchStage = {};
 
     if (region && region !== "All Regions") {
-      matchStage.region_name = { $regex: `^${region}$`, $options: 'i' };
+      const cleanRegion = cleanSearchString(region, 64);
+      if (cleanRegion) matchStage.region_name = { $regex: `^${escapeRegex(cleanRegion)}$`, $options: 'i' };
     }
 
     if (chapter && chapter !== "All Chapters") {
-      matchStage.chapter_name = { $regex: `^${chapter}$`, $options: 'i' };
+      const cleanChapter = cleanSearchString(chapter, 64);
+      if (cleanChapter) matchStage.chapter_name = { $regex: `^${escapeRegex(cleanChapter)}$`, $options: 'i' };
     }
 
     if (vertical && vertical !== "All Verticals") {
-      matchStage.vertical_names = { $regex: `^${vertical}$`, $options: 'i' };
+      const cleanVertical = cleanSearchString(vertical, 64);
+      if (cleanVertical) matchStage.vertical_names = { $regex: `^${escapeRegex(cleanVertical)}$`, $options: 'i' };
     }
 
-    if (search && search.trim() !== "") {
-      const searchRegex = { $regex: search.trim(), $options: 'i' };
+    const cleanSearch = cleanSearchString(search, 64);
+    if (cleanSearch) {
+      const searchRegex = { $regex: escapeRegex(cleanSearch), $options: 'i' };
       matchStage.$or = [
         { display_name: searchRegex },
         { username: searchRegex },
@@ -273,8 +278,8 @@ Public.get('/getprofilebyid/:id', async (req, res) => {
           as: 'user'
         }
       },
-      { $unwind: { path: '$user', preserveNullAndEmptyArrays: true } },
-      { $match: { 'user.status': { $ne: false } } },
+      { $unwind: { path: '$user', preserveNullAndEmptyArrays: false } },
+      { $match: { 'user.status': true } },
       {
         $lookup: {
           from: 'verticals',
@@ -585,8 +590,8 @@ Public.get('/upcoming-celebrations', async (req, res) => {
           as: 'user'
         }
       },
-      { $unwind: { path: '$user', preserveNullAndEmptyArrays: true } },
-      { $match: { 'user.status': { $ne: false } } },
+      { $unwind: { path: '$user', preserveNullAndEmptyArrays: false } },
+      { $match: { 'user.status': true } },
       {
         $lookup: {
           from: 'chapters',

@@ -1,5 +1,5 @@
 import express from 'express';
-import { Region } from '../../../schemas.mjs';
+import { Region, Chapter, MemberProfile } from '../../../schemas.mjs';
 import { regionValidators } from '../../../validators.mjs';
 import { handleValidationErrors  } from '../../../middlewares.mjs';
 
@@ -86,6 +86,13 @@ router.delete(
   handleValidationErrors,
   async (req, res) => {
     try {
+      const [chapterRef, profileRef] = await Promise.all([
+        Chapter.exists({ region_id: req.params.id }),
+        MemberProfile.exists({ region_id: req.params.id })
+      ]);
+      if (chapterRef || profileRef) {
+        return res.status(409).json({ error: 'Cannot delete region while chapters or member profiles reference it' });
+      }
       const region = await Region.findByIdAndDelete(req.params.id);
       if (!region) {
         return res.status(404).json({ error: 'Region not found' });

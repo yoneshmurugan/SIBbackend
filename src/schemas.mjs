@@ -662,10 +662,10 @@ const profileSchema = new Schema(
             type: String,
             trim: true,
             enum: {
-                values: ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'],
+                values: ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-', ''],
                 message: 'blood_group must be a valid type',
             },
-            default: "A+",
+            default: null,
         },
 
         vagai_category: {
@@ -812,7 +812,7 @@ const oneToOneMeetingSchema = new Schema({
     image_url : {
         type: String,
         trim: true,
-        reqired : true ,
+        required : false,
         default : ''
     }
 },
@@ -1016,7 +1016,10 @@ const tyftbSchema = new Schema({
     business_amount: {
         type: mongoose.Types.Decimal128,
         required: true,
-        min: 0,
+        validate: {
+            validator: (v) => v !== null && v !== undefined && Number.isFinite(parseFloat(v.toString())) && parseFloat(v.toString()) >= 0,
+            message: 'business_amount must be a non-negative number'
+        },
         get: v => (v ? parseFloat(v.toString()) : 0)
     },
     business_description: {
@@ -1038,7 +1041,8 @@ const tyftbSchema = new Schema({
     toObject: { getters: true }
 });
 
-tyftbSchema.index({ payer_id: 1, receiver_id: 1, date_closed: -1 });
+tyftbSchema.index({ payer_id: 1, created_at: -1 });
+tyftbSchema.index({ receiver_id: 1, created_at: -1 });
 
 export const TYFTB = mongoose.model('tyftb', tyftbSchema);
 

@@ -12,11 +12,21 @@ import {
 import { getWelcomeEmailTemplate, getPasswordResetTemplate } from "./emailTemplates.mjs";
 import transporter from "./transporter.mjs";
 import {User} from '../../schemas.mjs';
-import { authenticateCookie } from "../../middlewares.mjs";
+import { authenticateCookie, requireAdmin } from "../../middlewares.mjs";
+import { createRateLimiter, escapeRegex, sendSafeError } from "../../utils/httpHelpers.mjs";
 
 const router = express.Router();
 
-const escapeRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const lookupLimiter = createRateLimiter({ windowMs: 60_000, max: 20, keyPrefix: "lookup" });
+const resetLimiter = createRateLimiter({ windowMs: 15 * 60_000, max: 5, keyPrefix: "reset" });
+const passwordLimiter = createRateLimiter({ windowMs: 15 * 60_000, max: 10, keyPrefix: "pw" });
+const uploadLimiter = createRateLimiter({ windowMs: 60_000, max: 15, keyPrefix: "upload" });
+
+const SESSION_COOKIE_OPTS = {
+  httpOnly: true,
+  secure: true,
+  sameSite: "None",
+};
 
 const trimSignupInputs = (req, _res, next) => {
   if (req.body && typeof req.body === "object") {
@@ -108,19 +118,38 @@ router.post("/signup", trimSignupInputs, signupValidator, handleValidation, asyn
   }
 });
 
-router.put("/signupadmin", async (req, res) => {
-  const { username, email, password } = req.body;
+router.put("/signupadmin", authenticateCookie, requireAdmin, async (req, res) => {
+  const { username, email, password } = req.body || {};
+  const cleanUsername = typeof username === "string" ? username.trim() : "";
+  const cleanEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+  if (!cleanUsername || !cleanEmail || typeof password !== "string" || password.length < 8) {
+    return res.status(400).json({ error: "Valid username, email, and password (min 8 chars) are required" });
+  }
+  let userRecord = null;
   try {
-    const userRecord = await admin.auth().createUser({ email, password, displayName: username });
+    const existing = await User.findOne({ email: cleanEmail }).collation({ locale: "en", strength: 2 }).select("_id user_id").lean();
+    if (!existing) {
+      return res.status(404).json({ error: "User with this email not found in database" });
+    }
+    if (existing.user_id) {
+      return res.status(409).json({ error: "User account is already linked to a Firebase UID" });
+    }
+    userRecord = await admin.auth().createUser({ email: cleanEmail, password, displayName: cleanUsername });
     const updatedUser = await User.findOneAndUpdate(
-      { email },
+      { _id: existing._id, $or: [{ user_id: null }, { user_id: { $exists: false } }, { user_id: "" }] },
       { user_id: userRecord.uid },
       { new: true }
     );
-    if (!updatedUser) throw new Error("User with this email not found in database");
+    if (!updatedUser) {
+      await admin.auth().deleteUser(userRecord.uid).catch(() => null);
+      return res.status(409).json({ error: "User account could not be linked" });
+    }
     return res.status(201).json({ message: "User created", uid: userRecord.uid, dbId: updatedUser._id });
   } catch (error) {
-    return res.status(400).json({ error: error.message });
+    if (userRecord?.uid) {
+      await admin.auth().deleteUser(userRecord.uid).catch(() => null);
+    }
+    return sendSafeError(res, error, "Failed to link admin account");
   }
 });
 
@@ -160,22 +189,43 @@ router.get("/profile", authenticateUser, (req, res) => {
   res.json({ user: req.user });
 });
 
-router.post("/sessionLogout", (req, res) => {
-  res.clearCookie("session");
+router.post("/sessionLogout", async (req, res) => {
+  try {
+    const token = req.cookies?.session || (req.headers?.authorization?.startsWith("Bearer ") ? req.headers.authorization.split("Bearer ")[1]?.trim() : "");
+    if (token) {
+      const decoded = await admin.auth().verifySessionCookie(token, false).catch(() => null);
+      if (decoded?.uid) {
+        await admin.auth().revokeRefreshTokens(decoded.uid).catch(() => null);
+      }
+    }
+  } catch (_err) {
+    // Best-effort revocation
+  }
+  res.clearCookie("session", SESSION_COOKIE_OPTS);
   res.json({ message: "Logged out" });
 });
 
 router.put("/updateProfile", authenticateUser, updateProfileValidator, handleValidation, async (req, res) => {
   const { displayName, password } = req.body;
+  const authAgeSec = req.user?.auth_time ? Math.floor(Date.now() / 1000) - req.user.auth_time : Infinity;
+  if (password && authAgeSec > 300) {
+    return res.status(403).json({ error: "Recent re-authentication required to change password" });
+  }
   try {
-    const updatedUser = await admin.auth().updateUser(req.user.uid, { displayName, password });
-    res.json({ message: "Profile updated", user: updatedUser });
+    const updatePayload = {};
+    if (typeof displayName === "string" && displayName.trim()) updatePayload.displayName = displayName.trim();
+    if (password) updatePayload.password = password;
+    const updatedUser = await admin.auth().updateUser(req.user.uid, updatePayload);
+    if (updatePayload.displayName) {
+      await User.updateOne({ user_id: req.user.uid }, { $set: { username: updatePayload.displayName } });
+    }
+    res.json({ message: "Profile updated", uid: updatedUser.uid, displayName: updatedUser.displayName });
   } catch (error) {
-    res.status(400).json({ error: error.message });
+    return sendSafeError(res, error, "Failed to update profile");
   }
 });
 
-router.post("/resetPassword", resetPasswordValidator, handleValidation, async (req, res) => {
+router.post("/resetPassword", resetLimiter, resetPasswordValidator, handleValidation, async (req, res) => {
   const { email } = req.body;
   try {
     const cleanEmail = email.trim();
@@ -210,42 +260,45 @@ router.post("/resetPassword", resetPasswordValidator, handleValidation, async (r
   }
 });
 
-router.post("/refreshSession", authenticateUser, async (req, res) => {
-  const expiresIn = parseInt(process.env.SESSION_EXPIRY) || 1209600000;
-  
-  // --- THE FIX: Look for the token in the cookie OR the custom header ---
-  const currentToken = req.cookies.session || req.headers['x-session-token'];
-  // ----------------------------------------------------------------------
+router.post("/refreshSession", async (req, res) => {
+  const expiresIn = parseInt(process.env.SESSION_EXPIRY, 10) || 1209600000;
+  const idToken = typeof req.body?.idToken === "string" && req.body.idToken.trim()
+    ? req.body.idToken.trim()
+    : (typeof req.headers["x-id-token"] === "string" ? req.headers["x-id-token"].trim() : "");
+
+  if (!idToken) {
+    return res.status(400).json({ error: "Fresh ID token is required to refresh session" });
+  }
 
   try {
-    const newSessionCookie = await admin.auth().createSessionCookie(currentToken, { expiresIn });
+    await admin.auth().verifyIdToken(idToken);
+    const newSessionCookie = await admin.auth().createSessionCookie(idToken, { expiresIn });
     res.cookie("session", newSessionCookie, {
       maxAge: expiresIn,
-      httpOnly: true,
-      secure: true,
-      sameSite: "none",
-      domain: ".vercel.app",
+      ...SESSION_COOKIE_OPTS,
     });
-    
-    // --- THE FIX: Send the refreshed token back to iOS in the JSON body ---
     res.json({ message: "Session refreshed", sessionToken: newSessionCookie });
-    // ----------------------------------------------------------------------
   } catch (error) {
-    res.status(400).json({ error: error.message });
+    return res.status(401).json({ error: "Invalid or expired ID token" });
   }
 });
 
 router.delete("/deleteAccount", authenticateUser, deleteAccountValidator, handleValidation, async (req, res) => {
+  const authAgeSec = req.user?.auth_time ? Math.floor(Date.now() / 1000) - req.user.auth_time : Infinity;
+  if (authAgeSec > 300) {
+    return res.status(403).json({ error: "Recent re-authentication required to delete account" });
+  }
   try {
+    await User.updateOne({ user_id: req.user.uid }, { $set: { status: false, fcmTokens: [] } });
     await admin.auth().deleteUser(req.user.uid);
-    res.clearCookie("session");
+    res.clearCookie("session", SESSION_COOKIE_OPTS);
     res.json({ message: "User deleted" });
   } catch (error) {
-    res.status(400).json({ error: error.message });
+    return sendSafeError(res, error, "Failed to delete account");
   }
 });
 
-router.post("/updatePassword", updatePasswordValidator, handleValidation, async (req, res) => {
+router.post("/updatePassword", passwordLimiter, updatePasswordValidator, handleValidation, async (req, res) => {
   const { email, oldPassword, newPassword } = req.body;
   try {
     const response = await fetch("https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=" + process.env.FIREBASE_API_KEY, {
@@ -272,7 +325,7 @@ router.get("/getuser", authenticateCookie, async (req, res) => {
     if (!userId) {
       return res.status(400).json({ error: "Missing user id." });
     }
-    const userObj = await User.findOne({ user_id: userId }).lean();
+    const userObj = await User.findOne({ user_id: userId }).select("-fcmTokens").lean();
     if (userObj) {
       userObj.current_ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress || req.ip;
     }
@@ -295,7 +348,7 @@ const upload = multer({
   }
 });
 
-router.post('/upload/photo', upload.single('photo'), async (req, res) => {
+router.post('/upload/photo', uploadLimiter, upload.single('photo'), async (req, res) => {
   try {
     if (!req.file) throw new Error('No file uploaded');
     const { default: sharp } = await import('sharp');
@@ -325,88 +378,96 @@ router.post('/upload/photo', upload.single('photo'), async (req, res) => {
 
 router.post("/register-fcm-token", authenticateCookie, async (req, res) => {
   try {
-    const { fcmToken } = req.body;
-    if (!fcmToken) return res.status(400).json({ error: "Missing FCM token" });
+    const { fcmToken } = req.body || {};
+    if (typeof fcmToken !== "string" || !fcmToken.trim() || fcmToken.trim().length > 512) {
+      return res.status(400).json({ error: "Valid FCM token string is required" });
+    }
+    const cleanToken = fcmToken.trim();
     const userId = req.user && req.user.uid;
     if (!userId) return res.status(401).json({ error: "Unauthorized" });
 
+    await User.updateOne({ user_id: userId }, { $pull: { fcmTokens: cleanToken } });
     await User.updateOne(
       { user_id: userId },
-      { $addToSet: { fcmTokens: fcmToken } }
+      { $push: { fcmTokens: { $each: [cleanToken], $slice: -10 } } }
     );
     res.json({ message: "FCM token registered successfully" });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    return sendSafeError(res, error, "Failed to register FCM token");
   }
 });
 
 router.post("/remove-fcm-token", authenticateCookie, async (req, res) => {
   try {
-    const { fcmToken } = req.body;
-    if (!fcmToken) return res.status(400).json({ error: "Missing FCM token" });
+    const { fcmToken } = req.body || {};
+    if (typeof fcmToken !== "string" || !fcmToken.trim() || fcmToken.trim().length > 512) {
+      return res.status(400).json({ error: "Valid FCM token string is required" });
+    }
+    const cleanToken = fcmToken.trim();
     const userId = req.user && req.user.uid;
     if (!userId) return res.status(401).json({ error: "Unauthorized" });
 
     await User.updateOne(
       { user_id: userId },
-      { $pull: { fcmTokens: fcmToken } }
+      { $pull: { fcmTokens: cleanToken } }
     );
     res.json({ message: "FCM token removed successfully" });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    return sendSafeError(res, error, "Failed to remove FCM token");
   }
 });
 
 // Lookup email by identifier (email or phone)
-router.post("/lookup-email", async (req, res) => {
+router.post("/lookup-email", lookupLimiter, async (req, res) => {
   try {
-    const { identifier } = req.body;
-    if (!identifier) {
-      return res.status(400).json({ error: "Identifier is required" });
+    const { identifier } = req.body || {};
+    if (typeof identifier !== "string" || !identifier.trim() || identifier.trim().length > 120) {
+      return res.status(400).json({ error: "Valid identifier string is required" });
     }
+    const cleanIdentifier = identifier.trim();
 
     // If it's an email, verify it exists in MongoDB
-    if (identifier.includes("@")) {
-      const cleanEmail = identifier.trim();
-      const escapedEmail = cleanEmail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const [userPart, domainPart] = cleanEmail.split('@');
-      const noDotsEmail = domainPart?.toLowerCase() === 'gmail.com' 
-        ? `${userPart.replace(/\./g, '')}@${domainPart}` 
-        : cleanEmail;
+    if (cleanIdentifier.includes("@")) {
+      const escapedEmail = escapeRegex(cleanIdentifier);
+      const [userPart, domainPart] = cleanIdentifier.split("@");
+      const noDotsEmail = domainPart?.toLowerCase() === "gmail.com"
+        ? `${userPart.replace(/\./g, "")}@${domainPart}`
+        : cleanIdentifier;
 
       const user = await User.findOne({
         $or: [
-          { email: cleanEmail },
+          { email: cleanIdentifier },
           { email: { $regex: new RegExp(`^${escapedEmail}$`, "i") } },
-          { email: { $regex: new RegExp(`^${noDotsEmail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, "i") } }
+          { email: { $regex: new RegExp(`^${escapeRegex(noDotsEmail)}$`, "i") } }
         ]
-      });
+      }).select("email").lean();
       if (!user || !user.email) {
-        return res.status(404).json({ error: `No registered account found for "${identifier.trim()}". Please verify your email or contact chapter coordinator.` });
+        return res.status(404).json({ error: `No registered account found for "${cleanIdentifier}". Please verify your email or contact chapter coordinator.` });
       }
       return res.json({ email: user.email });
     }
 
     // Otherwise, assume it's a phone number. Clean it up (strip spaces, hyphens).
-    const cleanPhone = identifier.replace(/[\s-]/g, "");
+    const cleanPhone = cleanIdentifier.replace(/[\s\-()]/g, "");
+    if (!/^\+?\d{6,15}$/.test(cleanPhone)) {
+      return res.status(400).json({ error: "Please enter a valid email or phone number." });
+    }
 
-    // Find the user by phone number. 
-    // We try to match either exact phone, or if they forgot country code, ending with it
+    // Find the user by phone number (exact or escaped suffix)
     const user = await User.findOne({
       $or: [
         { phone_number: cleanPhone },
-        { phone_number: { $regex: new RegExp(cleanPhone + "$") } }
+        { phone_number: { $regex: new RegExp(`${escapeRegex(cleanPhone)}$`) } }
       ]
-    });
+    }).select("email").lean();
 
     if (!user || !user.email) {
-      return res.status(404).json({ error: `No registered account found with phone number "${identifier.trim()}".` });
+      return res.status(404).json({ error: `No registered account found with phone number "${cleanIdentifier}".` });
     }
 
     return res.json({ email: user.email });
   } catch (error) {
-    console.error("Error in lookup-email:", error);
-    return res.status(500).json({ error: "Internal server error during lookup" });
+    return sendSafeError(res, error, "Internal server error during lookup");
   }
 });
 

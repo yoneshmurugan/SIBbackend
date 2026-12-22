@@ -1,4 +1,5 @@
 import { autoUpdateMeetingStatuses } from './meetingStatusHelper.mjs';
+import { getIstParts } from './httpHelpers.mjs';
 import cron from 'node-cron';
 import { 
     MemberProfile, User, Chapter, Membership, Attendance, 
@@ -13,16 +14,16 @@ export const calculateAndAwardMonthlyBadges = async (targetYearParam, targetMont
         if (targetYearParam && targetMonthParam) {
             targetYear = Number(targetYearParam);
             targetMonth = Number(targetMonthParam); // 1-12
-            startOfMonth = new Date(targetYear, targetMonth - 1, 1, 0, 0, 0, 0);
-            endOfMonth = new Date(targetYear, targetMonth, 1, 0, 0, 0, 0);
+            startOfMonth = new Date(Date.UTC(targetYear, targetMonth - 1, 1, 0, 0, 0, 0) - 5.5 * 60 * 60 * 1000);
+            endOfMonth = new Date(Date.UTC(targetYear, targetMonth, 1, 0, 0, 0, 0) - 5.5 * 60 * 60 * 1000);
         } else {
-            // Target the previous month by default
-            const now = new Date();
-            endOfMonth = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0); // 1st of current month (00:00:00)
-            startOfMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1, 0, 0, 0, 0); // 1st of previous month
-            
-            targetMonth = startOfMonth.getMonth() + 1;
-            targetYear = startOfMonth.getFullYear();
+            // Target the previous month in IST by default
+            const istNow = getIstParts(new Date());
+            endOfMonth = new Date(Date.UTC(istNow.year, istNow.month, 1, 0, 0, 0, 0) - 5.5 * 60 * 60 * 1000);
+            startOfMonth = new Date(Date.UTC(istNow.year, istNow.month - 1, 1, 0, 0, 0, 0) - 5.5 * 60 * 60 * 1000);
+            const prevIst = getIstParts(startOfMonth);
+            targetMonth = prevIst.month1;
+            targetYear = prevIst.year;
         }
         
         const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -30,23 +31,26 @@ export const calculateAndAwardMonthlyBadges = async (targetYearParam, targetMont
 
         console.log(`Running monthly badge award job for ${monthName} ${targetYear} (force: ${force})...`);
 
-        if (force) {
-            const delRes = await EarnedBadge.deleteMany({ year: targetYear, month: targetMonth });
-            console.log(`[Gamification] Force recalculation: deleted ${delRes.deletedCount} existing badges for ${monthName} ${targetYear}.`);
-        }
-
-        const chapters = await Chapter.find({ chapter_status: true });
+        const chapters = await Chapter.find({ chapter_status: true }).lean();
         const summaryResults = [];
+        const deletedForForce = new Set();
         
         for (const chapter of chapters) {
             const memberships = await Membership.find({ 
                 chapter_id: chapter._id, 
                 membership_status: true 
-            }).populate('user_id', 'username');
+            }).populate('user_id', 'username').lean();
 
-            if (!memberships.length) continue;
+            const validMemberships = memberships.filter(m => m.user_id && m.user_id._id);
+            if (!validMemberships.length) continue;
 
-            const userIds = memberships.map(m => m.user_id._id);
+            if (force && !deletedForForce.has(`${targetYear}-${targetMonth}`)) {
+                const delRes = await EarnedBadge.deleteMany({ year: targetYear, month: targetMonth });
+                console.log(`[Gamification] Force recalculation: deleted ${delRes.deletedCount} existing badges for ${monthName} ${targetYear}.`);
+                deletedForForce.add(`${targetYear}-${targetMonth}`);
+            }
+
+            const userIds = validMemberships.map(m => m.user_id._id);
 
             const [
                 attendances,
@@ -308,121 +312,119 @@ export const manuallyTriggerBadgeAwards = async (year, month) => {
     return await ensureAllPastMonthlyBadgesAwarded();
 };
 
-const startCronJobs = () => {
-    // Run every day at 08:00 AM
-    cron.schedule('0 8 * * *', async () => {
-        try {
-            console.log("Running daily celebrations check for push notifications...");
-            
-            const now = new Date();
-            const currentMonth = now.getMonth();
-            const currentDay = now.getDate();
+export const runDailyCelebrationsPush = async () => {
+    try {
+        console.log("Running daily celebrations check for push notifications...");
 
-            // Find all profiles with DOB or wedding_date
-            const pipeline = [
-                {
-                    $match: {
-                        $or: [
-                            { dob: { $ne: null } },
-                            { wedding_date: { $ne: null } }
-                        ]
-                    }
-                },
-                {
-                    $lookup: {
-                        from: 'users',
-                        localField: 'user_id',
-                        foreignField: '_id',
-                        as: 'user'
-                    }
-                },
-                { $unwind: { path: '$user', preserveNullAndEmptyArrays: true } },
-                {
-                    $project: {
-                        memberName: { $ifNull: ["$display_name", "$user.username"] },
-                        dob: 1,
-                        wedding_date: 1
-                    }
+        const istNow = getIstParts(new Date());
+        const currentMonth = istNow.month;
+        const currentDay = istNow.day;
+        const isFeb28NonLeap = currentMonth === 1 && currentDay === 28 && !((istNow.year % 4 === 0 && istNow.year % 100 !== 0) || istNow.year % 400 === 0);
+
+        const pipeline = [
+            {
+                $match: {
+                    $or: [
+                        { dob: { $ne: null } },
+                        { wedding_date: { $ne: null } }
+                    ]
                 }
-            ];
-
-            const profiles = await MemberProfile.aggregate(pipeline);
-            
-            let todaysCelebrantsCount = 0;
-            let sampleCelebrant = null;
-            let sampleCelebrantType = null;
-
-            profiles.forEach(p => {
-                let hasCelebrationToday = false;
-                let currentType = null;
-                
-                if (p.dob) {
-                    const dobDate = new Date(p.dob);
-                    if (dobDate.getMonth() === currentMonth && dobDate.getDate() === currentDay) {
-                        hasCelebrationToday = true;
-                        currentType = 'birthday';
-                    }
+            },
+            {
+                $lookup: {
+                    from: 'users',
+                    localField: 'user_id',
+                    foreignField: '_id',
+                    as: 'user'
                 }
-                
-                if (p.wedding_date) {
-                    const weddingDate = new Date(p.wedding_date);
-                    if (weddingDate.getMonth() === currentMonth && weddingDate.getDate() === currentDay) {
-                        hasCelebrationToday = true;
-                        // Prioritize anniversary if both happen today (rare but possible)
-                        currentType = 'wedding anniversary'; 
-                    }
+            },
+            { $unwind: { path: '$user', preserveNullAndEmptyArrays: false } },
+            { $match: { 'user.status': true } },
+            {
+                $project: {
+                    memberName: { $ifNull: ["$display_name", "$user.username"] },
+                    dob: 1,
+                    wedding_date: 1
                 }
+            }
+        ];
 
-                if (hasCelebrationToday) {
-                    todaysCelebrantsCount++;
-                    if (!sampleCelebrant) {
-                        sampleCelebrant = p.memberName;
-                        sampleCelebrantType = currentType;
-                    }
-                }
-            });
+        const profiles = await MemberProfile.aggregate(pipeline);
 
-            if (todaysCelebrantsCount > 0) {
-                console.log(`Found ${todaysCelebrantsCount} celebrant(s) today. Preparing push notification blast.`);
-                
-                // Fetch all users to broadcast the notification
-                const allUsers = await User.find({}, '_id').lean();
-                const allUserIds = allUsers.map(u => u._id);
+        let todaysCelebrantsCount = 0;
+        let sampleCelebrant = null;
+        let sampleCelebrantType = null;
 
-                let title = "🎉 Special Celebrations Today!";
-                let body = "";
+        const matchesToday = (rawDate) => {
+            const parts = getIstParts(rawDate);
+            if (!parts) return false;
+            if (parts.month === currentMonth && parts.day === currentDay) return true;
+            if (isFeb28NonLeap && parts.month === 1 && parts.day === 29) return true;
+            return false;
+        };
 
-                if (todaysCelebrantsCount === 1) {
-                    body = `It's ${sampleCelebrant}'s ${sampleCelebrantType} today! Tap here to drop a warm wish. ✨`;
-                } else {
-                    body = `It's ${sampleCelebrant}'s ${sampleCelebrantType} and ${todaysCelebrantsCount - 1} other member(s) are celebrating today! Tap to send them your wishes. 💖`;
-                }
+        profiles.forEach(p => {
+            let hasCelebrationToday = false;
+            let currentType = null;
 
-                const data = {
-                    action: "OPEN_WALL_OF_WISHES"
-                };
-
-                // Send bulk notification using fcmHelper
-                await sendPushNotification(allUserIds, title, body, data);
-                console.log("Daily celebrations push notification sent.");
-            } else {
-                console.log("No celebrations today.");
+            if (p.dob && matchesToday(p.dob)) {
+                hasCelebrationToday = true;
+                currentType = 'birthday';
             }
 
-        } catch (error) {
-            console.error("Error running daily celebrations cron job:", error);
+            if (p.wedding_date && matchesToday(p.wedding_date)) {
+                hasCelebrationToday = true;
+                currentType = 'wedding anniversary';
+            }
+
+            if (hasCelebrationToday) {
+                todaysCelebrantsCount++;
+                if (!sampleCelebrant) {
+                    sampleCelebrant = p.memberName || "A member";
+                    sampleCelebrantType = currentType;
+                }
+            }
+        });
+
+        if (todaysCelebrantsCount > 0) {
+            console.log(`Found ${todaysCelebrantsCount} celebrant(s) today. Preparing push notification blast.`);
+
+            const allUsers = await User.find({ status: true }, '_id').lean();
+            const allUserIds = allUsers.map(u => u._id);
+
+            const title = "Special Celebrations Today";
+            const body = todaysCelebrantsCount === 1
+                ? `It is ${sampleCelebrant}'s ${sampleCelebrantType} today. Tap here to send a warm wish.`
+                : `It is ${sampleCelebrant}'s ${sampleCelebrantType} and ${todaysCelebrantsCount - 1} other member(s) are celebrating today. Tap to send your wishes.`;
+
+            await sendPushNotification(allUserIds, title, body, { action: "OPEN_WALL_OF_WISHES" });
+            console.log("Daily celebrations push notification sent.");
+            return { celebrants: todaysCelebrantsCount, notified: allUserIds.length };
         }
+
+        console.log("No celebrations today.");
+        return { celebrants: 0, notified: 0 };
+    } catch (error) {
+        console.error("Error running daily celebrations cron job:", error);
+        return { error: error.message };
+    }
+};
+
+const startCronJobs = () => {
+    // Run every day at 08:00 AM IST
+    cron.schedule('0 8 * * *', async () => {
+        await runDailyCelebrationsPush();
     }, {
-        scheduled: true,
-        timezone: "Asia/Kolkata"
+        timezone: "Asia/Kolkata",
+        noOverlap: true
     });
 
-    // Run at 00:01 AM on the 1st of every month
+    // Run at 00:01 AM on the 1st of every month IST
     cron.schedule('1 0 1 * *', async () => {
         await ensureAllPastMonthlyBadgesAwarded();
     }, {
-        scheduled: true,
-        timezone: "Asia/Kolkata"
+        timezone: "Asia/Kolkata",
+        noOverlap: true
     });
 
     // Run every 15 minutes to automatically transition meetings to 'inprogress' and 'completed'
@@ -436,8 +438,8 @@ const startCronJobs = () => {
             console.error("Error in automated meeting status cron job:", error);
         }
     }, {
-        scheduled: true,
-        timezone: "Asia/Kolkata"
+        timezone: "Asia/Kolkata",
+        noOverlap: true
     });
 
     console.log("Cron jobs scheduled.");

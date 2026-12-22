@@ -73,11 +73,11 @@ router.post('/createmeeting',
             }))
           );
 
-          // 2. Mobile Push Notifications (FCM + APNs)
-          sendPushNotification(
+          // 2. Mobile Push Notifications (FCM + APNs) — await so serverless does not drop
+          await sendPushNotification(
             targetUserIds,
-            `🗓️ New Meeting: ${saved.title}`,
-            `${meetingDateStr} at ${saved.meeting_time || ''} • ${saved.location || req.chapter.chapter_name || 'Chapter Meeting'}`,
+            `New Meeting: ${saved.title}`,
+            `${meetingDateStr} at ${saved.meeting_time || ''} - ${saved.location || req.chapter.chapter_name || 'Chapter Meeting'}`,
             {
               action: "OPEN_MEETINGS",
               meetingId: String(saved._id)

@@ -1,7 +1,9 @@
 import express from 'express';
 import mongoose from 'mongoose';
 import { Membership, Chapter, User, MemberProfile } from '../../schemas.mjs';
-import { handleValidationErrors, mapNamesToIds } from '../../middlewares.mjs'
+import { handleValidationErrors, mapNamesToIds, requireAdmin } from '../../middlewares.mjs'
+import { getNextIdno } from '../../utils/counter.mjs';
+import { cleanSearchString, escapeRegex, sendSafeError } from '../../utils/httpHelpers.mjs';
 import {
   idValidation,
   createMembershipValidation,
@@ -34,21 +36,13 @@ router.post(
         return res.status(400).json({ message: 'Both valid user_id and chapter_id are required.' });
       }
       const membership = new Membership(req.body);
-      let nextIdnoNum = 1000 + await Membership.countDocuments() + 10;
-      const lastMembership = await Membership.findOne({ idno: { $exists: true } }).sort({ createdAt: -1 });
-      if (lastMembership && lastMembership.idno) {
-        const match = lastMembership.idno.match(/\d+/);
-        if (match) {
-          nextIdnoNum = parseInt(match[0], 10) + 1;
-        }
-      }
-      membership.idno = `SIB${nextIdnoNum}`;
+      membership.idno = await getNextIdno();
       const saved = await membership.save();
+      await Chapter.updateOne({ _id: req.body.chapter_id }, { $inc: { current_member_count: 1 } }).catch(() => null);
       return res.status(201).json(saved);
 
     } catch (err) {
-      console.log(err);
-      return res.status(500).json({ error: err.message });
+      return sendSafeError(res, err, 'Failed to create membership');
     }
   }
 );
@@ -75,21 +69,13 @@ router.post(
       }
 
       const membership = new Membership(req.body);
-      let nextIdnoNum = 1000 + await Membership.countDocuments() + 10;
-      const lastMembership = await Membership.findOne({ idno: { $exists: true } }).sort({ createdAt: -1 });
-      if (lastMembership && lastMembership.idno) {
-        const match = lastMembership.idno.match(/\d+/);
-        if (match) {
-          nextIdnoNum = parseInt(match[0], 10) + 1;
-        }
-      }
-      membership.idno = `SIB${nextIdnoNum}`;
+      membership.idno = await getNextIdno();
       const saved = await membership.save();
+      await Chapter.updateOne({ _id: req.body.chapter_id }, { $inc: { current_member_count: 1 } }).catch(() => null);
       return res.status(201).json(saved);
 
     } catch (err) {
-      console.log(err);
-      return res.status(500).json({ error: err.message });
+      return sendSafeError(res, err, 'Failed to create membership');
     }
   }
 );
@@ -157,12 +143,14 @@ router.get('/getallmemberships', async (req, res) => {
 router.get('/findmember/:username', async (req, res) => {
   try {
     const { username } = req.params;
-    if (!username) return res.status(400).json({ error: "Username is required" });
+    const cleanName = cleanSearchString(username, 64);
+    if (!cleanName) return res.status(400).json({ error: "Username is required" });
+    const escaped = escapeRegex(cleanName);
 
     const user = await User.findOne({
       $or: [
-        { username: new RegExp(`^${username.trim()}$`, 'i') },
-        { name: new RegExp(`^${username.trim()}$`, 'i') }
+        { username: new RegExp(`^${escaped}$`, 'i') },
+        { name: new RegExp(`^${escaped}$`, 'i') }
       ]
     }).lean();
 
@@ -245,7 +233,7 @@ router.put(
         req.body,
         { new: true, runValidators: true }
       );
-      if (!updated)
+      if (!updated || updated.matchedCount === 0)
         return res.status(404).json({ message: 'Membership not found' });
       res.status(200).json(updated);
     } catch (err) {
@@ -271,7 +259,7 @@ router.put(
         req.body,
         { new: true, runValidators: true }
       );
-      if (!updated)
+      if (!updated || updated.matchedCount === 0)
         return res.status(404).json({ message: 'Membership not found' });
       res.status(200).json(updated);
     } catch (err) {
@@ -291,20 +279,18 @@ router.delete('/deletemembershipbyid/:id', idValidation, handleValidationErrors,
   }
 });
 
-router.post('/setidno', async (req, res) => {
+router.post('/setidno', requireAdmin, async (req, res) => {
   try {
-    let id = 1001 ;
-    const contdoc = await Membership.countDocuments();
-    const memberships = await Membership.find();
+    const memberships = await Membership.find({ $or: [{ idno: { $exists: false } }, { idno: null }, { idno: '' }] }).sort({ createdAt: 1 });
+    let updatedCount = 0;
     for (const membership of memberships) {
-      if (!membership.idno) {
-        membership.idno = `SIB${id++}`;
-        await membership.save();
-      }
+      membership.idno = await getNextIdno();
+      await membership.save();
+      updatedCount += 1;
     }
-    res.status(200).json({ message: `Updated ${memberships.length} memberships with idno` });
+    res.status(200).json({ message: `Updated ${updatedCount} memberships with idno` });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendSafeError(res, err, 'Failed to assign idno');
   }
 });
 

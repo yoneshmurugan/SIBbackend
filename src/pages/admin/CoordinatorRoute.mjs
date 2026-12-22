@@ -101,29 +101,23 @@ router.get('/getcoordinators', requireAdminIfChapterParam, async (req, res) => {
         }
 
         const targetChapterId = resolved.chapterId;
-        let coordinators = await Coordinator.find({ chapter_id: targetChapterId });
+        let coordinators = await Coordinator.find({ chapter_id: targetChapterId }).lean();
 
-        // If no coordinators exist for this chapter yet, auto-initialize the 4 standard core team roles
-        if (coordinators.length === 0) {
-            const initialDocs = DEFAULT_CORE_ROLES.map(role => ({
-                name: 'Not Assigned',
-                role,
-                chapter_id: targetChapterId
-            }));
-            coordinators = await Coordinator.insertMany(initialDocs);
-        } else {
-            // Check if any standard role is missing and insert it
-            const existingRoles = new Set(coordinators.map(c => c.role));
-            const missingRoles = DEFAULT_CORE_ROLES.filter(r => !existingRoles.has(r));
-            if (missingRoles.length > 0) {
-                const newDocs = missingRoles.map(role => ({
-                    name: 'Not Assigned',
-                    role,
-                    chapter_id: targetChapterId
-                }));
-                const inserted = await Coordinator.insertMany(newDocs);
-                coordinators = [...coordinators, ...inserted];
-            }
+        const existingRoles = new Set(coordinators.map(c => c.role));
+        const missingRoles = DEFAULT_CORE_ROLES.filter(r => !existingRoles.has(r));
+        if (missingRoles.length > 0) {
+            await Promise.all(
+                missingRoles.map(role =>
+                    Coordinator.updateOne(
+                        { chapter_id: targetChapterId, role },
+                        { $setOnInsert: { name: 'Not Assigned', role, chapter_id: targetChapterId } },
+                        { upsert: true }
+                    ).catch(err => {
+                        if (err?.code !== 11000) throw err;
+                    })
+                )
+            );
+            coordinators = await Coordinator.find({ chapter_id: targetChapterId }).lean();
         }
 
         // Return sorted consistently by standard role order

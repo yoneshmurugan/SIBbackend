@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 import { MemberProfile, User, Chapter, Membership, Vertical } from '../../schemas.mjs';
 import { idValidation, createProfileValidation, updateProfileValidation, searchUserValidator } from '../../validators.mjs';
 import { handleValidationErrors, mapNamesToIds, mapverticalIds } from '../../middlewares.mjs';
+import { cleanSearchString, escapeRegex } from '../../utils/httpHelpers.mjs';
 import pageRouter from './profilepagereqiests.mjs';
 
 const router = express.Router();
@@ -10,19 +11,15 @@ router.use(pageRouter);
 
 router.post(
   '/createprofile',
-  mapNamesToIds,
   createProfileValidation,
   handleValidationErrors,
+  mapNamesToIds,
   mapverticalIds,
   async (req, res) => {
     try {
-      const chapter = await Chapter.findById(req.chapter._id);
-      if (!chapter) {
-        return res.status(404).json({ error: "Chapter not found." });
-      }
-      req.body.chapter_id = chapter._id;
-      req.body.region_id = chapter.region_id;
-      req.body.user_id = req.userid
+      req.body.chapter_id = req.chapter._id;
+      req.body.region_id = req.chapter.region_id;
+      req.body.user_id = req.userid;
       if (req.body.vertical_ids && !Array.isArray(req.body.vertical_ids)) {
         req.body.vertical_ids = [req.body.vertical_ids];
       }
@@ -50,8 +47,8 @@ router.get('/getallprofiles', async (req, res) => {
           as: 'user'
         }
       },
-      { $unwind: { path: '$user', preserveNullAndEmptyArrays: true } },
-      { $match: { 'user.status': { $ne: false } } },
+      { $unwind: { path: '$user', preserveNullAndEmptyArrays: false } },
+      { $match: { 'user.status': true } },
       {
         $lookup: {
           from: 'chapters',
@@ -94,37 +91,27 @@ router.get('/getallprofiles', async (req, res) => {
     const matchStage = {};
 
     if (region && region !== "All Regions") {
-      matchStage.region_name = { $regex: `^${region}$`, $options: 'i' };
+      const cleanRegion = cleanSearchString(region, 64);
+      if (cleanRegion) matchStage.region_name = { $regex: `^${escapeRegex(cleanRegion)}$`, $options: 'i' };
     }
 
     if (chapter && chapter !== "All Chapters") {
-      matchStage.chapter_name = { $regex: `^${chapter}$`, $options: 'i' };
+      const cleanChapter = cleanSearchString(chapter, 64);
+      if (cleanChapter) matchStage.chapter_name = { $regex: `^${escapeRegex(cleanChapter)}$`, $options: 'i' };
     }
 
     if (vertical && vertical !== "All Verticals") {
-      matchStage.vertical_names = { $regex: `^${vertical}$`, $options: 'i' };
+      const cleanVertical = cleanSearchString(vertical, 64);
+      if (cleanVertical) matchStage.vertical_names = { $regex: `^${escapeRegex(cleanVertical)}$`, $options: 'i' };
     }
 
     if (myChapterOnly === "true") {
-      const user_id = req.user?.uid;
-      if (!user_id) {
-        return res.status(400).json({ error: "Missing user id." });
-      }
-
-      const userObj = await User.findOne({ user_id });
-      if (!userObj || !userObj._id) {
-        return res.status(404).json({ error: "User not found with UID" });
-      }
-
-      const membership = await Membership.findOne({ user_id: userObj._id });
-      if (!membership || !membership.chapter_id) {
-        return res.status(404).json({ error: "Membership or chapter not found." });
-      }
-      matchStage.chapter_id = new mongoose.Types.ObjectId(membership.chapter_id);
+      matchStage.chapter_id = new mongoose.Types.ObjectId(req.chapter._id);
     }
 
-    if (search && search.trim() !== "") {
-      const searchRegex = { $regex: search.trim(), $options: 'i' };
+    const cleanSearch = cleanSearchString(search, 64);
+    if (cleanSearch) {
+      const searchRegex = { $regex: escapeRegex(cleanSearch), $options: 'i' };
       matchStage.$or = [
         { display_name: searchRegex },
         { username: searchRegex },
@@ -203,8 +190,8 @@ router.get('/getallprofiles', async (req, res) => {
           as: 'user'
         }
       },
-      { $unwind: { path: '$user', preserveNullAndEmptyArrays: true } },
-      { $match: { 'user.status': { $ne: false } } },
+      { $unwind: { path: '$user', preserveNullAndEmptyArrays: false } },
+      { $match: { 'user.status': true } },
       {
         $lookup: {
           from: 'verticals',
@@ -276,8 +263,6 @@ router.get('/getallprofiles', async (req, res) => {
 router.get('/getprofile', async (req, res) => {
   try {
     
-    const chapter = await Chapter.findById(req.chapter._id);
-
     const [doc] = await MemberProfile.aggregate([
       { $match: { user_id: req.userid } },
       {
@@ -288,8 +273,8 @@ router.get('/getprofile', async (req, res) => {
           as: 'user'
         }
       },
-      { $unwind: { path: '$user', preserveNullAndEmptyArrays: true } },
-      { $match: { 'user.status': { $ne: false } } },
+      { $unwind: { path: '$user', preserveNullAndEmptyArrays: false } },
+      { $match: { 'user.status': true } },
       {
         $lookup: {
           from: 'chapter_memberships',
@@ -348,7 +333,7 @@ router.get('/getprofile', async (req, res) => {
       }
     ]);
 
-    if (!doc) return res.status(200).json({ message: 'Profile not found' });
+    if (!doc) return res.status(404).json({ message: 'Profile not found' });
 
     if (doc.verticals) {
       doc.vertical_names = doc.verticals.map(v => v.vertical_name)
@@ -356,8 +341,8 @@ router.get('/getprofile', async (req, res) => {
       doc.vertical_names = [];
     }
 
-    doc.chaptername = chapter ? chapter.chapter_name : null;
-    doc.chapter_code = chapter ? chapter.chapter_code : null;
+    doc.chaptername = req.chapter ? req.chapter.chapter_name : null;
+    doc.chapter_code = req.chapter ? req.chapter.chapter_code : null;
 
     res.status(200).json(doc);
   } catch (err) {
@@ -390,9 +375,18 @@ router.get('/getprofilebyid/:id', async (req, res) => {
           as: 'user'
         }
       },
-      { $unwind: { path: '$user', preserveNullAndEmptyArrays: true } },
-      { $match: { 'user.status': { $ne: false } } },
+      { $unwind: { path: '$user', preserveNullAndEmptyArrays: false } },
+      { $match: { 'user.status': true } },
 
+      {
+        $lookup: {
+          from: 'chapters',
+          localField: 'chapter_id',
+          foreignField: '_id',
+          as: 'target_chapter'
+        }
+      },
+      { $unwind: { path: '$target_chapter', preserveNullAndEmptyArrays: true } },
       {
         $lookup: {
           from: 'verticals',
@@ -430,7 +424,8 @@ router.get('/getprofilebyid/:id', async (req, res) => {
           createdAt: 1,
           updatedAt: 1,
           user: { _id: 1, name: 1, email: 1, username: 1 },
-          verticals: { vertical_name: 1 }
+          verticals: { vertical_name: 1 },
+          target_chapter: { chapter_name: 1, chapter_code: 1 }
         }
       }
     ]);
@@ -445,8 +440,9 @@ router.get('/getprofilebyid/:id', async (req, res) => {
       doc.vertical_names = [];
     }
 
-    doc.chaptername = chapter ? chapter.chapter_name : null;
-    doc.chapter_code = chapter ? chapter.chapter_code : null;
+    doc.chaptername = doc.target_chapter ? doc.target_chapter.chapter_name : null;
+    doc.chapter_code = doc.target_chapter ? doc.target_chapter.chapter_code : null;
+    delete doc.target_chapter;
 
     res.status(200).json(doc);
   } catch (err) {
@@ -518,7 +514,7 @@ router.post(
       }
 
       const matchedChapters = await Vertical.find({
-        vertical_name: { $regex: substr.trim(), $options: "i" }
+        vertical_name: { $regex: escapeRegex(substr.trim().slice(0, 64)), $options: "i" }
       })
         .select("vertical_name")
         .limit(10);

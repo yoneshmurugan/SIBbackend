@@ -1,6 +1,6 @@
 import express from 'express';
 import mongoose from 'mongoose';
-import { Attendance, User, Membership } from '../../schemas.mjs';
+import { Attendance, User, Membership, Meeting } from '../../schemas.mjs';
 import {
   idValidation,
   createAttendanceValidation,
@@ -97,11 +97,13 @@ router.post(
         if (!resolvedUserId) {
           missingUsernames.push(data.name || rawId || 'Unknown');
         } else {
-          const rawStatus = (data.attendance || 'present').toString().trim().toLowerCase();
-          const validStatus = rawStatus === 'absent' ? 'absent' : 'present';
+          const rawStatus = (data.attendance ?? 'present').toString().trim().toLowerCase();
+          if (rawStatus !== 'present' && rawStatus !== 'absent') {
+            return res.status(400).json({ error: `Invalid attendance status "${data.attendance}" for ${data.name || rawId}` });
+          }
           attendanceDocuments.push({
             user_id: resolvedUserId,
-            attendance_status: validStatus,
+            attendance_status: rawStatus,
             meeting_id: objectMeetingId,
             date: meetingDate
           });
@@ -124,6 +126,7 @@ router.post(
       }));
 
       await Attendance.bulkWrite(bulkOps);
+      await Meeting.updateOne({ _id: objectMeetingId }, { $set: { attendance_status: true } }).catch(() => null);
 
       res.status(201).json({
         message: 'Attendances recorded successfully',
@@ -152,7 +155,7 @@ router.get('/getallattendances', async (req, res) => {
 
     const docs = await Attendance.aggregate([
       { $match: { user_id: { $in: chapterUserIds } } },
-      { $sort: { created_at: -1 } },
+      { $sort: { createdAt: -1 } },
       {
         $lookup: {
           from: 'users',

@@ -21,7 +21,10 @@
     "start": "node ./src/app.mjs",
     "dev": "nodemon ./src/app.mjs",
     "backfill-badges": "node ./src/scripts/backfill_badges.mjs",
-    "test": "echo \"No tests\" && exit 0"
+    "test": "node ./src/scripts/smoke_test.mjs",
+    "indexes:dry": "node ./src/scripts/create_indexes.mjs",
+    "indexes:apply": "node ./src/scripts/create_indexes.mjs --apply",
+    "refs:audit": "node ./src/scripts/fix_profile_id_refs.mjs"
   },
   "devDependencies": {
     "nodemon": "^3.1.10"

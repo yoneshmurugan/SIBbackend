@@ -210,30 +210,38 @@ router.post(
                 );
             }
             
+            const asyncTasks = [];
             if (push) {
-                sendPushNotification(targetUsers, header, content, {
-                    action: "OPEN_ANNOUNCEMENT",
-                    type
-                }).catch(err => console.error("Push notification error in createbulknotifications:", err));
+                asyncTasks.push(
+                    sendPushNotification(targetUsers, header, content, {
+                        action: "OPEN_ANNOUNCEMENT",
+                        type
+                    }).catch(err => console.error("Push notification error in createbulknotifications:", err))
+                );
             }
 
             if (email) {
                 try {
-                    const users = await User.find({ _id: { $in: targetUsers } }, 'email company_email');
-                    const emails = users.map(u => u.email || u.company_email).filter(Boolean);
-                    
-                    if (emails.length > 0) {
-                        const mailOptions = {
-                            from: process.env.GMAIL,
-                            bcc: emails,
-                            subject: header,
-                            html: getAnnouncementTemplate(header, content)
-                        };
-                        transporter.sendMail(mailOptions).catch(err => console.error("Email send error:", err));
+                    const users = await User.find({ _id: { $in: targetUsers } }, 'email company_email').lean();
+                    const emails = [...new Set(users.map(u => u.email || u.company_email).filter(Boolean))];
+
+                    for (let i = 0; i < emails.length; i += 40) {
+                        const batch = emails.slice(i, i + 40);
+                        asyncTasks.push(
+                            transporter.sendMail({
+                                from: process.env.GMAIL,
+                                bcc: batch,
+                                subject: header,
+                                html: getAnnouncementTemplate(header, content)
+                            }).catch(err => console.error("Email send error:", err))
+                        );
                     }
                 } catch (emailErr) {
                     console.error("Email dispatch error:", emailErr);
                 }
+            }
+            if (asyncTasks.length > 0) {
+                await Promise.allSettled(asyncTasks);
             }
             
             const channelSummaries = [];
@@ -281,7 +289,7 @@ router.post(
             }
 
             if (notifyPush) {
-                sendPushNotification(
+                await sendPushNotification(
                     [receiver],
                     header,
                     content,
@@ -304,7 +312,6 @@ router.post(
     handleValidationErrors,
     async (req, res) => {
         try {
-            console.log(req.body)
             const { receiverList, header, content, read = false, readAt = null } = req.body;
             
             const sender = req.userid;
@@ -320,7 +327,7 @@ router.post(
 
             const result = await Notification.insertMany(notificationsToInsert);
             const receivers = result.map(n => n.receiver);
-            sendPushNotification(receivers, header, content);
+            await sendPushNotification(receivers, header, content).catch(err => console.error("Push error:", err));
             res.status(201).json({ message: "Notifications created successfully", count: result.length });
         } catch (err) {
             res.status(400).json({ error: err.message || "Failed to create notification" });
@@ -356,6 +363,7 @@ router.post(
 
             let notifications = [];
 
+            const asyncTasks = [];
             if (notifyInApp) {
                 const notificationsToInsert = uniqueUserIds.map(user_id => ({
                     receiver: user_id,
@@ -367,22 +375,28 @@ router.post(
                 }));
 
                 notifications = await Notification.insertMany(notificationsToInsert);
-                sendPushNotification(uniqueUserIds, header, content);
+                asyncTasks.push(
+                    sendPushNotification(uniqueUserIds, header, content).catch(err => console.error("Push error:", err))
+                );
             }
 
             if (notifyViaMail) {
-                const users = await User.find({ _id: { $in: uniqueUserIds } }, 'email company_email');
-                const emails = users.map(u => u.email || u.company_email).filter(Boolean);
-                
-                if (emails.length > 0) {
-                    const mailOptions = {
-                        from: process.env.GMAIL,
-                        bcc: emails,
-                        subject: header,
-                        html: getAnnouncementTemplate(header, content)
-                    };
-                    transporter.sendMail(mailOptions).catch(err => console.error("Email send error:", err));
+                const users = await User.find({ _id: { $in: uniqueUserIds } }, 'email company_email').lean();
+                const emails = [...new Set(users.map(u => u.email || u.company_email).filter(Boolean))];
+                for (let i = 0; i < emails.length; i += 40) {
+                    const batch = emails.slice(i, i + 40);
+                    asyncTasks.push(
+                        transporter.sendMail({
+                            from: process.env.GMAIL,
+                            bcc: batch,
+                            subject: header,
+                            html: getAnnouncementTemplate(header, content)
+                        }).catch(err => console.error("Email send error:", err))
+                    );
                 }
+            }
+            if (asyncTasks.length > 0) {
+                await Promise.allSettled(asyncTasks);
             }
 
             res.status(201).json({

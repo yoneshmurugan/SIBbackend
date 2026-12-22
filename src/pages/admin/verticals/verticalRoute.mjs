@@ -1,5 +1,5 @@
 import express from 'express';
-import { Vertical } from '../../../schemas.mjs';
+import { Vertical, MemberProfile } from '../../../schemas.mjs';
 import { createVerticalValidation, updateVerticalValidation, idValidation } from '../../../validators.mjs';
 import { handleValidationErrors } from '../../../middlewares.mjs';
 const router = express.Router();
@@ -50,6 +50,10 @@ router.put('/updateverticalbyid/:id', updateVerticalValidation, handleValidation
 
 router.delete('/deleteverticalbyid/:id', idValidation, handleValidationErrors, async (req, res) => {
   try {
+    const profileRef = await MemberProfile.exists({ vertical_ids: req.params.id });
+    if (profileRef) {
+      return res.status(409).json({ error: 'Cannot delete vertical while member profiles reference it' });
+    }
     const deletedVertical = await Vertical.findByIdAndDelete(req.params.id);
     if (!deletedVertical) {
       return res.status(404).json({ message: 'Vertical not found' });

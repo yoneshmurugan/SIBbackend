@@ -255,7 +255,13 @@ AdminRouter.get('/chapter-performance/:id', async (req, res) => {
         );
         const tyftbs = tyftbsAgg
             .filter(t => t.payer.chapter_id.toString() === chapterId)
-            .reduce((sum, t) => sum + (t.business_amount ? Number(t.business_amount) : 0), 0);
+            .reduce((sum, t) => {
+                if (!t.business_amount) return sum;
+                const val = typeof t.business_amount === 'object' && t.business_amount.$numberDecimal !== undefined
+                    ? parseFloat(String(t.business_amount.$numberDecimal))
+                    : parseFloat(String(t.business_amount));
+                return sum + (Number.isFinite(val) ? val : 0);
+            }, 0);
 
         res.status(200).json({
             chapter: {
@@ -428,6 +434,10 @@ AdminRouter.delete('/user', requireAdmin, async (req, res) => {
             return res.status(404).json({ error: 'Membership or user not found' });
         }
 
+        if (req.uid && user.user_id && String(user.user_id) === String(req.uid)) {
+            return res.status(400).json({ error: 'Admins cannot delete their own active account' });
+        }
+
         if (user.user_id) {
             try {
                 await admin.auth().deleteUser(user.user_id);
@@ -438,11 +448,17 @@ AdminRouter.delete('/user', requireAdmin, async (req, res) => {
             }
         }
 
-        await MemberProfile.deleteOne({ user_id: user._id });
-        await User.findByIdAndDelete(user._id);
-        await Membership.deleteMany({ user_id: user._id });
-        if (membership?._id) {
-            await Membership.findByIdAndDelete(membership._id);
+        const affectedChapterIds = (await Membership.find({ user_id: user._id }).select('chapter_id').lean()).map(m => m.chapter_id).filter(Boolean);
+        await Promise.all([
+            MemberProfile.deleteOne({ user_id: user._id }),
+            User.findByIdAndDelete(user._id),
+            Membership.deleteMany({ user_id: user._id })
+        ]);
+        if (affectedChapterIds.length > 0) {
+            await Chapter.updateMany(
+                { _id: { $in: affectedChapterIds }, current_member_count: { $gt: 0 } },
+                { $inc: { current_member_count: -1 } }
+            ).catch(() => null);
         }
 
         res.status(200).json({ message: 'User and related data deleted successfully' });

@@ -1,6 +1,7 @@
 import express from 'express';
 import { handleValidationErrors } from '../../middlewares.mjs';
 import { formatDate } from '../../utils/dateformatter.mjs';
+import { cleanSearchString, escapeRegex, subtractMonthsClamped, toSafeNumber } from '../../utils/httpHelpers.mjs';
 import { Referral, TYFTB, OneToOneMeeting, Visitor, Event, Meeting, User, Chapter, Membership, ChapterSummary, MemberProfile } from '../../schemas.mjs';
 import { searchUserValidator } from '../../validators.mjs';
 
@@ -9,52 +10,36 @@ const router = express.Router();
 router.get('/getchapteroverview', async (req, res) => {
 	try {
 
-		const membercount = await Membership.countDocuments({ chapter_id: req.chapter._id, membership_status: true });
-
-		const now = new Date();
-		const [doc] = await Meeting.aggregate([
-			{
-				$match: {
-					meeting_status: "upcoming",
-					meeting_date: { $gte: now }
-				}
-			},
-			{ $sort: { meeting_date: 1, meeting_time: 1 } },
-			{ $limit: 1 },
-			{
-				$lookup: {
-					from: 'chapters',
-					localField: 'chapter_id',
-					foreignField: '_id',
-					as: 'chapter'
-				}
-			},
-			{ $unwind: { path: '$chapter', preserveNullAndEmptyArrays: true } },
-			{
-				$project: {
-					meeting_date: 1,
-					meeting_time: 1
-				}
-			}
-		]);
-
-		const chapterMemberships = await Membership.find({
-			chapter_id: req.chapter._id,
-			membership_status: true
-		}).select('user_id');
-
-		const chapterUserIds = chapterMemberships.map(m => m.user_id);
-		if (chapterUserIds.length === 0) {
-			return res.status(200).json([]);
-		}
-		const results = await TYFTB.aggregate(
-			[
+		const [membercount, doc, chapterMemberships, summary] = await Promise.all([
+			Membership.countDocuments({ chapter_id: req.chapter._id, membership_status: true }),
+			Meeting.aggregate([
 				{
 					$match: {
-						payer_id: {
-							$in:
-								chapterUserIds
-						},
+						chapter_id: req.chapter._id,
+						meeting_status: "upcoming",
+						meeting_date: { $gte: now }
+					}
+				},
+				{ $sort: { meeting_date: 1, meeting_time: 1 } },
+				{ $limit: 1 },
+				{ $project: { meeting_date: 1, meeting_time: 1 } }
+			]).then((rows) => rows[0] || null),
+			Membership.find({
+				chapter_id: req.chapter._id,
+				membership_status: true
+			}).select('user_id').lean(),
+			ChapterSummary.findOne({ chapter_id: req.chapter._id })
+				.sort({ period_year: -1, period_month: -1, createdAt: -1 })
+				.lean()
+		]);
+
+		const chapterUserIds = chapterMemberships.map(m => m.user_id);
+		let totalRevenue = 0;
+		if (chapterUserIds.length > 0) {
+			const results = await TYFTB.aggregate([
+				{
+					$match: {
+						payer_id: { $in: chapterUserIds },
 						status: true
 					}
 				},
@@ -62,14 +47,15 @@ router.get('/getchapteroverview', async (req, res) => {
 					$group: {
 						_id: null,
 						totalBusinessAmount: {
-							$sum: '$business_amount'
+							$sum: {
+								$convert: { input: '$business_amount', to: 'double', onError: 0, onNull: 0 }
+							}
 						}
 					}
 				}
 			]);
-
-		const summary = await ChapterSummary.findOne({ chapter_id: req.chapter._id });
-		const totalRevenue = parseInt(results[0]?.totalBusinessAmount ?? 0, 10);
+			totalRevenue = toSafeNumber(results[0]?.totalBusinessAmount);
+		}
 		res.status(200).json({
 			chapterName: req.chapter.chapter_name ?? "",
 			nextMeeting: doc?.meeting_date ? formatDate(doc.meeting_date) : "No upcoming meeting",
@@ -250,6 +236,10 @@ router.get('/weekstats', async (req, res) => {
 router.post('/searchuser', searchUserValidator, handleValidationErrors, async (req, res) => {
 	try {
 		const { substr } = req.body;
+		const cleanSubstr = cleanSearchString(substr, 64);
+		if (!cleanSubstr) {
+			return res.status(400).json({ error: "Search substring required." });
+		}
 
 		const sameChapterMemberships = await Membership.find({
 			chapter_id: req.chapter._id,
@@ -258,10 +248,11 @@ router.post('/searchuser', searchUserValidator, handleValidationErrors, async (r
 
 		const matchedUsers = await User.find({
 			_id: { $in: sameChapterMemberships, $ne: req.userid },
-			username: { $regex: substr.trim(), $options: "i" }
+			username: { $regex: escapeRegex(cleanSubstr), $options: "i" }
 		})
 			.select("username")
-			.limit(10);
+			.limit(10)
+			.lean();
 		let userdata = null;
 		if (matchedUsers.length === 1) {
 			userdata = await User.findOne({ _id: matchedUsers[0]._id }).select("username email phone_number");
@@ -291,6 +282,10 @@ router.post('/searchuser', searchUserValidator, handleValidationErrors, async (r
 router.post('/searchalluser', searchUserValidator, handleValidationErrors, async (req, res) => {
 	try {
 		const { substr } = req.body;
+		const cleanSubstr = cleanSearchString(substr, 64);
+		if (!cleanSubstr) {
+			return res.status(400).json({ error: "Search substring required." });
+		}
 
 		const sameChapterMemberships = await Membership.find({
 			membership_status: true
@@ -298,10 +293,11 @@ router.post('/searchalluser', searchUserValidator, handleValidationErrors, async
 
 		const matchedUsers = await User.find({
 			_id: { $in: sameChapterMemberships, $ne: req.userid },
-			username: { $regex: substr.trim(), $options: "i" }
+			username: { $regex: escapeRegex(cleanSubstr), $options: "i" }
 		})
 			.select("username")
-			.limit(10);
+			.limit(10)
+			.lean();
 		let userdata = null;
 		if (matchedUsers.length === 1) {
 			userdata = await User.findOne({ _id: matchedUsers[0]._id }).select("username email phone_number");
@@ -338,15 +334,17 @@ router.post('/searchchapter', searchUserValidator, handleValidationErrors, async
 	try {
 		const { substr } = req.body;
 
-		if (!substr || substr.trim() === "") {
+		const cleanSubstr = cleanSearchString(substr, 64);
+		if (!cleanSubstr) {
 			return res.status(400).json({ error: "Search substring required." });
 		}
 
 		const matchedChapters = await Chapter.find({
-			chapter_name: { $regex: substr.trim(), $options: "i" }
+			chapter_name: { $regex: escapeRegex(cleanSubstr), $options: "i" }
 		})
 			.select("chapter_name")
-			.limit(10);
+			.limit(10)
+			.lean();
 
 		return res.status(200).json({
 			results: matchedChapters.map(c => (c.chapter_name))
@@ -366,11 +364,9 @@ router.get('/getactivity/:timeline', async (req, res) => {
 		let endDate = now;
 
 		if (timeline === 'amonth') {
-			startDate = new Date();
-			startDate.setMonth(startDate.getMonth() - 1);
+			startDate = subtractMonthsClamped(now, 1);
 		} else if (timeline === '6months') {
-			startDate = new Date();
-			startDate.setMonth(startDate.getMonth() - 6);
+			startDate = subtractMonthsClamped(now, 6);
 		} else if (timeline === 'full') {
 			startDate = null;
 			endDate = null;
@@ -446,11 +442,9 @@ router.get('/getactivityupcoming/:timeline', async (req, res) => {
 		let endDate = now;
 
 		if (timeline === 'amonth') {
-			startDate = new Date();
-			startDate.setMonth(startDate.getMonth() - 1);
+			startDate = subtractMonthsClamped(now, 1);
 		} else if (timeline === '6months') {
-			startDate = new Date();
-			startDate.setMonth(startDate.getMonth() - 6);
+			startDate = subtractMonthsClamped(now, 6);
 		} else if (timeline === 'full') {
 			startDate = null;
 			endDate = null;
@@ -520,7 +514,11 @@ router.get('/getactivityupcoming/:timeline', async (req, res) => {
 
 router.get('/caneditevents', async (req, res) => {
 	try {
-		const membership = await Membership.findOne({ user_id: req.userid });
+		const membership = await Membership.findOne({
+			user_id: req.userid,
+			chapter_id: req.chapter._id,
+			membership_status: true
+		}).lean();
 		if (!membership || !membership.chapter_id) {
 			return res.status(404).json({ error: "Membership or chapter not found." });
 		}
@@ -538,8 +536,11 @@ router.get('/caneditevents', async (req, res) => {
 
 router.get('/isadmin', async (req, res) => {
 	try {
-		const admins = process.env.ADMIN_UIDS ? process.env.ADMIN_UIDS.split(",") : [];
-		if (admins.includes(req.uid)) {
+		const admins = (process.env.ADMIN_UIDS || "")
+			.split(",")
+			.map(id => id.trim())
+			.filter(Boolean);
+		if (admins.includes(String(req.uid || "").trim())) {
 			res.status(200).json({ hasaccess: true });
 		}
 		else {
@@ -553,18 +554,13 @@ router.get('/isadmin', async (req, res) => {
 
 router.get('/coordinatoraccess', async (req, res) => {
 	try {
-		const firebaseUid = req.user && req.user.uid;
-		if (!firebaseUid) {
-			return res.status(400).json({ error: "Missing user id." });
-		}
-
-		const userObj = await User.findOne({ user_id: firebaseUid }).lean();
-		if (!userObj || !req.userid) {
-			return res.status(404).json({ error: "User not found." });
+		if (!req.userid) {
+			return res.status(401).json({ error: "Unauthorized" });
 		}
 
 		const membership = await Membership.findOne({
 			user_id: req.userid,
+			chapter_id: req.chapter._id,
 			membership_status: true
 		}).lean();
 
