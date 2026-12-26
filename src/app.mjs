@@ -11,6 +11,7 @@ import { authenticateCookie } from "./middlewares.mjs";
 import startCronJobs from "./utils/cronJobs.mjs";
 import { securityHeaders } from "./utils/httpHelpers.mjs";
 import CronRouter from "./pages/cron/cronRoute.mjs";
+import admin from "./pages/Auth/firebase.mjs";
 
 import authRoutes from "./pages/Auth/routes.mjs";
 import AdminRouter from "./pages/admin/AdminRoute.mjs";
@@ -101,13 +102,31 @@ app.use("/gallery", Galery);
 
 app.use(authenticateCookie);
 
-app.get("/authenticate", (req, res) => {
+app.get("/authenticate", async (req, res) => {
+  let sessionCookie = req.cookies?.session;
+  if (!sessionCookie && req.headers?.authorization?.startsWith("Bearer ")) {
+    sessionCookie = req.headers.authorization.split("Bearer ")[1]?.trim();
+  }
+  if (typeof sessionCookie === "string") {
+    sessionCookie = sessionCookie.trim();
+  }
+  if (!sessionCookie) {
+    return res.status(401).json({ message: "Unauthorized", error: "Authentication required" });
+  }
+  try {
+    await admin.auth().verifySessionCookie(sessionCookie, true);
+  } catch (err) {
+    const errorMsg = process.env.NODE_ENV === "production"
+      ? "Invalid or revoked session"
+      : (err.message || "Invalid or revoked session");
+    return res.status(401).json({ message: "Unauthorized", error: errorMsg });
+  }
   const admins = (process.env.ADMIN_UIDS || "")
     .split(",")
     .map((id) => id.trim())
     .filter(Boolean);
   const isAdmin = admins.includes(String(req.uid || "").trim());
-  res.status(200).json({ message: "Authenticated", user: req.user, isAdmin});
+  res.status(200).json({ message: "Authenticated", user: req.user, isAdmin });
 });
 
 app.use("/admin", AdminRouter);
