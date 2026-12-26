@@ -761,8 +761,8 @@ AdminRouter.post('/create-member', requireAdmin, async (req, res) => {
     }
 
     const chapter = cleanChapterId
-      ? await Chapter.findById(cleanChapterId).select('_id chapter_name')
-      : await Chapter.findOne({ chapter_name: { $regex: caseInsensitiveExactRegex(cleanChapterName) } }).select('_id chapter_name');
+      ? await Chapter.findById(cleanChapterId).select('_id chapter_name region_id')
+      : await Chapter.findOne({ chapter_name: { $regex: caseInsensitiveExactRegex(cleanChapterName) } }).select('_id chapter_name region_id');
 
     if (!chapter) {
       return res.status(404).json({ error: "Chapter not found" });
@@ -826,8 +826,24 @@ AdminRouter.post('/create-member', requireAdmin, async (req, res) => {
         renewal_date: renewalDate
       });
       savedMembership = await newMembership.save();
+      if (chapter.region_id) {
+        await MemberProfile.findOneAndUpdate(
+          { user_id: newUser._id },
+          {
+            $setOnInsert: {
+              user_id: newUser._id,
+              chapter_id: chapter._id,
+              region_id: chapter.region_id,
+            }
+          },
+          { upsert: true, setDefaultsOnInsert: true }
+        ).catch((profileErr) => {
+          console.error("Failed to seed MemberProfile in /admin/create-member:", newUser._id, profileErr);
+        });
+      }
     } catch (createErr) {
       if (userSaved && newUser?._id) {
+        await MemberProfile.deleteOne({ user_id: newUser._id }).catch(() => null);
         await User.findByIdAndDelete(newUser._id).catch((rollbackErr) => {
           console.error("Failed to rollback MongoDB User in /admin/create-member:", newUser._id, rollbackErr);
         });

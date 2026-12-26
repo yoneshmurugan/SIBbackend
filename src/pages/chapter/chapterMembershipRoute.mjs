@@ -39,6 +39,19 @@ router.post(
       membership.idno = await getNextIdno();
       const saved = await membership.save();
       await Chapter.updateOne({ _id: req.body.chapter_id }, { $inc: { current_member_count: 1 } }).catch(() => null);
+      if (req.chapter?.region_id) {
+        await MemberProfile.findOneAndUpdate(
+          { user_id: saved.user_id },
+          {
+            $setOnInsert: {
+              user_id: saved.user_id,
+              chapter_id: req.body.chapter_id,
+              region_id: req.chapter.region_id,
+            }
+          },
+          { upsert: true, setDefaultsOnInsert: true }
+        ).catch(() => null);
+      }
       return res.status(201).json(saved);
 
     } catch (err) {
@@ -72,6 +85,20 @@ router.post(
       membership.idno = await getNextIdno();
       const saved = await membership.save();
       await Chapter.updateOne({ _id: req.body.chapter_id }, { $inc: { current_member_count: 1 } }).catch(() => null);
+      const targetChapter = await Chapter.findById(req.body.chapter_id).select('_id region_id').lean().catch(() => null);
+      if (targetChapter?.region_id) {
+        await MemberProfile.findOneAndUpdate(
+          { user_id: saved.user_id },
+          {
+            $setOnInsert: {
+              user_id: saved.user_id,
+              chapter_id: targetChapter._id,
+              region_id: targetChapter.region_id,
+            }
+          },
+          { upsert: true, setDefaultsOnInsert: true }
+        ).catch(() => null);
+      }
       return res.status(201).json(saved);
 
     } catch (err) {

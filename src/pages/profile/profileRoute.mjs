@@ -9,6 +9,106 @@ import pageRouter from './profilepagereqiests.mjs';
 const router = express.Router();
 router.use(pageRouter);
 
+async function ensureMemberProfile({ userId, chapterId, regionId, defaults = {} }) {
+  if (!userId || !chapterId || !regionId) return null;
+  const insertDoc = {
+    ...defaults,
+    user_id: userId,
+    chapter_id: chapterId,
+    region_id: regionId,
+  };
+  try {
+    return await MemberProfile.findOneAndUpdate(
+      { user_id: userId },
+      { $setOnInsert: insertDoc },
+      { upsert: true, new: true, setDefaultsOnInsert: true, runValidators: true }
+    );
+  } catch (err) {
+    if (err?.code === 11000) {
+      return MemberProfile.findOne({ user_id: userId });
+    }
+    throw err;
+  }
+}
+
+async function fetchPopulatedProfile(userId, chapter) {
+  const [doc] = await MemberProfile.aggregate([
+    { $match: { user_id: userId } },
+    {
+      $lookup: {
+        from: 'users',
+        localField: 'user_id',
+        foreignField: '_id',
+        as: 'user'
+      }
+    },
+    { $unwind: { path: '$user', preserveNullAndEmptyArrays: false } },
+    { $match: { 'user.status': true } },
+    {
+      $lookup: {
+        from: 'chapter_memberships',
+        localField: 'user_id',
+        foreignField: 'user_id',
+        as: 'membership'
+      }
+    },
+    { $unwind: { path: '$membership', preserveNullAndEmptyArrays: true } },
+    {
+      $lookup: {
+        from: 'verticals',
+        localField: 'vertical_ids',
+        foreignField: '_id',
+        as: 'verticals'
+      }
+    },
+    {
+      $project: {
+        _id: 1,
+        display_name: 1,
+        profile_image_url: 1,
+        company_phone: 1,
+        company_email: 1,
+        company_address: 1,
+        personal_address: 1,
+        dob: 1,
+        wedding_date: 1,
+        blood_group: 1,
+        vagai_category: 1,
+        kulam_category: 1,
+        native_place: 1,
+        kuladeivam: 1,
+        company_name: 1,
+        years_in_business: 1,
+        annual_turnover: 1,
+        website: 1,
+        services: 1,
+        ideal_referral: 1,
+        bio: 1,
+        elevator_pitch_30s: 1,
+        why_sib: 1,
+        createdAt: 1,
+        updatedAt: 1,
+        user: { _id: 1, name: 1, email: 1, username: 1 },
+        verticals: { vertical_name: 1 },
+        membership: {
+          idno: 1,
+          role: 1,
+          join_date: 1,
+          renewal_date: 1,
+          membership_status: 1
+        },
+      }
+    }
+  ]);
+
+  if (!doc) return null;
+
+  doc.vertical_names = doc.verticals ? doc.verticals.map(v => v.vertical_name) : [];
+  doc.chaptername = chapter ? chapter.chapter_name : null;
+  doc.chapter_code = chapter ? chapter.chapter_code : null;
+  return doc;
+}
+
 router.post(
   '/createprofile',
   createProfileValidation,
@@ -17,14 +117,19 @@ router.post(
   mapverticalIds,
   async (req, res) => {
     try {
-      req.body.chapter_id = req.chapter._id;
-      req.body.region_id = req.chapter.region_id;
-      req.body.user_id = req.userid;
       if (req.body.vertical_ids && !Array.isArray(req.body.vertical_ids)) {
         req.body.vertical_ids = [req.body.vertical_ids];
       }
-      const doc = new MemberProfile(req.body);
-      const saved = await doc.save();
+      const { user_id: _u, chapter_id: _c, region_id: _r, ...defaults } = req.body || {};
+      const saved = await ensureMemberProfile({
+        userId: req.userid,
+        chapterId: req.chapter?._id,
+        regionId: req.chapter?.region_id,
+        defaults,
+      });
+      if (!saved) {
+        return res.status(400).json({ error: 'Missing user, chapter, or region context' });
+      }
       res.status(201).json(saved);
     } catch (err) {
       res.status(500).json({ error: err.message });
@@ -262,87 +367,18 @@ router.get('/getallprofiles', async (req, res) => {
 
 router.get('/getprofile', async (req, res) => {
   try {
-    
-    const [doc] = await MemberProfile.aggregate([
-      { $match: { user_id: req.userid } },
-      {
-        $lookup: {
-          from: 'users',
-          localField: 'user_id',
-          foreignField: '_id',
-          as: 'user'
-        }
-      },
-      { $unwind: { path: '$user', preserveNullAndEmptyArrays: false } },
-      { $match: { 'user.status': true } },
-      {
-        $lookup: {
-          from: 'chapter_memberships',
-          localField: 'user_id',
-          foreignField: 'user_id',
-          as: 'membership'
-        }
-      },
-      { $unwind: { path: '$membership', preserveNullAndEmptyArrays: true } },
-      {
-        $lookup: {
-          from: 'verticals',
-          localField: 'vertical_ids',
-          foreignField: '_id',
-          as: 'verticals'
-        }
-      },
-      {
-        $project: {
-          _id: 1,
-          display_name: 1,
-          profile_image_url: 1,
-          company_phone: 1,
-          company_email: 1,
-          company_address: 1,
-          personal_address: 1,
-          dob: 1,
-          wedding_date: 1,
-          blood_group: 1,
-          vagai_category: 1,
-          kulam_category: 1,
-          native_place: 1,
-          kuladeivam: 1,
-          company_name: 1,
-          years_in_business: 1,
-          annual_turnover: 1,
-          website: 1,
-          services: 1,
-          ideal_referral: 1,
-          bio: 1,
-          elevator_pitch_30s: 1,
-          why_sib: 1,
-          createdAt: 1,
-          updatedAt: 1,
-          user: { _id: 1, name: 1, email: 1, username: 1 },
-          verticals: { vertical_name: 1 },
-          membership: { 
-            idno: 1, 
-            role: 1, 
-            join_date: 1, 
-            renewal_date: 1, 
-            membership_status: 1 
-          },
+    let doc = await fetchPopulatedProfile(req.userid, req.chapter);
 
-        }
-      }
-    ]);
-
-    if (!doc) return res.status(404).json({ message: 'Profile not found' });
-
-    if (doc.verticals) {
-      doc.vertical_names = doc.verticals.map(v => v.vertical_name)
-    } else {
-      doc.vertical_names = [];
+    if (!doc && req.userid && req.chapter?._id && req.chapter?.region_id) {
+      await ensureMemberProfile({
+        userId: req.userid,
+        chapterId: req.chapter._id,
+        regionId: req.chapter.region_id,
+      });
+      doc = await fetchPopulatedProfile(req.userid, req.chapter);
     }
 
-    doc.chaptername = req.chapter ? req.chapter.chapter_name : null;
-    doc.chapter_code = req.chapter ? req.chapter.chapter_code : null;
+    if (!doc) return res.status(404).json({ message: 'Profile not found' });
 
     res.status(200).json(doc);
   } catch (err) {
